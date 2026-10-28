@@ -5,7 +5,7 @@ import getpass
 import json
 import os
 import shutil
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +15,7 @@ import yaml
 
 from chronon.core.diff import compare_content
 from chronon.core.errors import (
+    EditMismatch,
     FileError,
     ForeignChange,
     InvalidArgument,
@@ -286,6 +287,88 @@ def _commit_ref(ref: str, commit: Commit | None) -> dict[str, Any]:
         "message": commit.message,
         "author": commit.author,
     }
+
+
+def _count_matches(content: str, needle: str) -> int:
+    """Count occurrences of ``needle``, overlapping ones included, so that an
+    edit anchored on text like ``"aa"`` inside ``"aaa"`` is reported as
+    ambiguous rather than silently applied to the first match."""
+    count = 0
+    start = content.find(needle)
+    while start != -1:
+        count += 1
+        start = content.find(needle, start + 1)
+    return count
+
+
+def _apply_text_edits(
+    content: str, edits: Sequence[Mapping[str, Any]], resource: str
+) -> tuple[str, list[int]]:
+    """Apply exact-text replacements in order, all or nothing.
+
+    Each edit sees the content left by the edits before it. Nothing is written
+    here, so a failing edit leaves the working copy untouched.
+    """
+    if isinstance(edits, (str, bytes, Mapping)) or not edits:
+        raise InvalidArgument("edits must be a non-empty list", resource=resource)
+    replacements: list[int] = []
+    for index, edit in enumerate(edits):
+        if not isinstance(edit, Mapping):
+            raise InvalidArgument(
+                "each edit must be an object", resource=resource, edit_index=index
+            )
+        old = edit.get("old_text")
+        new = edit.get("new_text")
+        replace_all = edit.get("replace_all", False)
+        if not isinstance(old, str) or not isinstance(new, str):
+            raise InvalidArgument(
+                "each edit needs old_text and new_text strings",
+                resource=resource,
+                edit_index=index,
+            )
+        if not isinstance(replace_all, bool):
+            raise InvalidArgument(
+                "replace_all must be a boolean", resource=resource, edit_index=index
+            )
+        if not old:
+            raise InvalidArgument(
+                "old_text must not be empty",
+                resource=resource,
+                edit_index=index,
+                hint="to rewrite the whole file use write_resource",
+            )
+        if old == new:
+            raise InvalidArgument(
+                "old_text and new_text are identical",
+                resource=resource,
+                edit_index=index,
+            )
+        matches = _count_matches(content, old)
+        if matches == 0:
+            raise EditMismatch(
+                "old_text does not occur in the working copy",
+                resource=resource,
+                edit_index=index,
+                matches=0,
+                hint="old_text must match the current content exactly, including "
+                "whitespace and line breaks; re-read the resource",
+            )
+        if replace_all:
+            replacements.append(content.count(old))
+            content = content.replace(old, new)
+        elif matches > 1:
+            raise EditMismatch(
+                "old_text occurs more than once in the working copy",
+                resource=resource,
+                edit_index=index,
+                matches=matches,
+                hint="include more surrounding text so old_text is unique, or set "
+                "replace_all to change every occurrence",
+            )
+        else:
+            replacements.append(1)
+            content = content.replace(old, new, 1)
+    return content, replacements
 
 
 class ChrononRepository:
@@ -1042,12 +1125,7 @@ class ChrononRepository:
         expected_revision: str | None,
     ) -> dict[str, Any]:
         status = resource_state(self.store, relative)
-        if status["state"] == "foreign":
-            raise ForeignChange(
-                "working copy was modified outside chronon",
-                resource=relative,
-                hint="commit it, accept it (accept_foreign), or discard it with force",
-            )
+        self._reject_foreign(relative, status)
         self._check_working_revision(relative, status, expected_revision)
         self._validate(relative, content)
         atomic_write(self.store.working_path(relative), content)
@@ -1064,6 +1142,53 @@ class ChrononRepository:
             except NothingToCommit:
                 result["reason"] = "nothing_to_commit"
         return self._with_working_state(result, relative)
+
+    @staticmethod
+    def _reject_foreign(relative: str, status: dict[str, Any]) -> None:
+        if status["state"] == "foreign":
+            raise ForeignChange(
+                "working copy was modified outside chronon",
+                resource=relative,
+                hint="commit it, accept it (accept_foreign), or discard it with force",
+            )
+
+    def edit(
+        self,
+        resource: str | Path,
+        edits: Sequence[Mapping[str, Any]],
+        message: str | None = None,
+        author: str | None = None,
+        expected_revision: str | None = None,
+    ) -> dict[str, Any]:
+        """Replace exact text spans in an existing resource, all or nothing.
+
+        Each edit is ``{"old_text", "new_text", "replace_all"=False}``. Unless
+        ``replace_all`` is set, ``old_text`` must occur exactly once in the
+        content left by the previous edits. A partial edit is always based on
+        an earlier read, so ``expected_revision`` is mandatory even when the
+        working copy is clean.
+        """
+        resource = self._select(resource)
+        relative = self.store.require_tracked(resource)
+        if expected_revision is None:
+            raise PreconditionRequired(
+                "a partial edit needs the working revision it was based on",
+                resource=relative,
+                hint="read the working copy and retry with its working_revision as "
+                "expected_revision",
+            )
+        with resource_operation_lock(self.store, relative):
+            status = resource_state(self.store, relative)
+            self._reject_foreign(relative, status)
+            self._check_working_revision(relative, status, expected_revision)
+            content, replacements = _apply_text_edits(
+                self._working_content(relative), edits, relative
+            )
+            result = self._write_current(
+                relative, content, message, author, status["working_revision"]
+            )
+            result["replacements"] = replacements
+            return result
 
     def put(
         self,

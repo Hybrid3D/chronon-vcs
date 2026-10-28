@@ -33,6 +33,12 @@ chronon commit config.yml -m "track initial configuration" --if-match '<rev>'
 # Replace content (--content, --file, or --stdin)
 chronon write note.md --content '# New text' -m "replace note" --if-match '<rev>'
 
+# Change part of a file (exact text, unique unless --replace-all; --if-match required)
+chronon edit note.md --old 'launches in October' --new 'launches in November' \
+  -m "move launch date" --if-match '<rev>'
+# Several edits at once, all or none: --edits FILE (or - for stdin)
+#   [{"old_text": "...", "new_text": "..."}, {"old_text": "...", "new_text": "", "replace_all": true}]
+
 # Change one YAML/JSON value
 chronon set config.yml --path servers.web.port --value 9090 --type int \
   -m "move web service to port 9090" --if-match '<rev>'
@@ -113,6 +119,7 @@ invoking it. This is an instruction, not an access-control boundary.
 | `status [FILE]`, `list`, `ls [DIR]` | Show states and tracked files |
 | `read FILE`, `show FILE REV` | Read working or historical content |
 | `write FILE` | Replace (or create) content, optionally committing |
+| `edit FILE` | Replace exact text spans in an existing file |
 | `commit FILE` | Commit one working copy |
 | `set` / `unset FILE` | Change a YAML/JSON path |
 | `diff`, `log`, `path-history` | Inspect history |

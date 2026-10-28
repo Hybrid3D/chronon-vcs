@@ -89,3 +89,8 @@ class PreconditionRequired(ChrononError):
 class RevisionConflict(ChrononError):
     code = "revision_conflict"
     exit_code = 7
+
+
+class EditMismatch(ChrononError):
+    code = "edit_mismatch"
+    exit_code = 4

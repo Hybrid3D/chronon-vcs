@@ -183,6 +183,9 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
         "| Replace content of an existing file + commit | "
         f'`write_resource(resource="<path>", content="...", message="...", '
         f'expected_revision="..."{mcp_vault})` |',
+        "| Change part of an existing file + commit | "
+        f'`edit_resource(resource="<path>", edits=[{{"old_text": "...", '
+        f'"new_text": "..."}}], message="...", expected_revision="..."{mcp_vault})` |',
         "| Change one structured value + commit | "
         f'`set_value(resource="<path>", path="a.b.c", value="X", message="...", '
         f'expected_revision="..."{mcp_vault})` |',
@@ -232,6 +235,9 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
     cli_rows += [
         "| Replace content + commit in one step | "
         f'`{command} write <path> --stdin --message "..." --if-match <working_revision>` |',
+        "| Change part of a file + commit | "
+        f'`{command} edit <path> --old "..." --new "..." --message "..." '
+        "--if-match <working_revision>` (many edits: `--edits edits.json`) |",
         "| Change one value + commit | "
         f'`{command} set <path> --path "a.b.c" --value X --message "..." '
         "--if-match <working_revision>` |",
@@ -323,6 +329,12 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
   tracked and fails on a new path. `add_resource` only starts tracking a file that
   already exists on disk; it never writes content. If the path exists, switch to
   the read-then-write flow below. `put_resource` is deprecated; do not use it.
+- To change only part of an existing file, prefer `edit_resource`/`chronon edit`
+  over rewriting the whole file: give the exact `old_text` (copied from your
+  read, whitespace included; it must be unique unless `replace_all`) and its
+  `new_text`. Several edits apply in order, all or none. It always needs
+  `expected_revision`/`--if-match`. On `edit_mismatch`, re-read and rebuild the
+  edit from the current content.
 - Before mutating a tracked file, read it or inspect status and retain the opaque
   `working_revision`. With MCP pass it back as `expected_revision`; with the CLI
   pass it as `--if-match`. On `revision_conflict`, re-read and reconcile; never

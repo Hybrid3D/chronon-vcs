@@ -716,6 +716,12 @@ def show_command(
     _run(action, json_output)
 
 
+def _read_stdin_text() -> str:
+    buffer = getattr(sys.stdin, "buffer", None)
+    raw = buffer.read() if buffer is not None else sys.stdin.read()
+    return raw.decode("utf-8", "surrogateescape") if isinstance(raw, bytes) else raw
+
+
 @app.command()
 def write(
     resource: str,
@@ -742,17 +748,69 @@ def write(
         if file is not None:
             value = read_working_text(file)
         elif stdin:
-            buffer = getattr(sys.stdin, "buffer", None)
-            raw = buffer.read() if buffer is not None else sys.stdin.read()
-            value = (
-                raw.decode("utf-8", "surrogateescape")
-                if isinstance(raw, bytes)
-                else raw
-            )
+            value = _read_stdin_text()
         else:
             value = content or ""
         return ChrononRepository(vault=_active_vault()).put(
             resource, value, message, author, expected_revision
+        )
+
+    _run(action, json_output)
+
+
+@app.command()
+def edit(
+    resource: str,
+    old: list[str] | None = typer.Option(
+        None, "--old", help="Exact text to replace (repeat, paired with --new)."
+    ),
+    new: list[str] | None = typer.Option(
+        None, "--new", help="Replacement for the matching --old."
+    ),
+    replace_all: bool = typer.Option(
+        False, "--replace-all", help="Replace every occurrence of each --old."
+    ),
+    edits_file: str | None = typer.Option(
+        None,
+        "--edits",
+        help="JSON list of {old_text, new_text, replace_all}; '-' reads stdin.",
+    ),
+    scratch: bool = typer.Option(
+        False, "--scratch", help="Save without creating a commit."
+    ),
+    message: str | None = typer.Option(None, "--message", "-m"),
+    author: str | None = typer.Option(None, "--author"),
+    expected_revision: str | None = typer.Option(None, "--if-match"),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    def action() -> dict[str, Any]:
+        olds, news = old or [], new or []
+        if bool(olds or news) == (edits_file is not None):
+            raise InvalidArgument("choose exactly one of --old/--new or --edits")
+        modes = int(scratch) + int(message is not None)
+        if modes != 1:
+            raise InvalidArgument("choose exactly one of --scratch or --message")
+        if edits_file is not None:
+            if replace_all:
+                raise InvalidArgument(
+                    "--replace-all applies to --old/--new; set replace_all per "
+                    "edit in --edits"
+                )
+            text = (
+                _read_stdin_text()
+                if edits_file == "-"
+                else read_working_text(Path(edits_file))
+            )
+            edits = json.loads(text)
+        else:
+            if len(olds) != len(news):
+                raise InvalidArgument("each --old needs exactly one --new")
+            edits = [
+                {"old_text": o, "new_text": n, "replace_all": replace_all}
+                for o, n in zip(olds, news, strict=True)
+            ]
+        return ChrononRepository(vault=_active_vault()).edit(
+            resource, edits, message, author, expected_revision
         )
 
     _run(action, json_output)

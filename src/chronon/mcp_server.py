@@ -4,6 +4,7 @@ from collections.abc import Callable
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import BaseModel, Field
 
 from chronon.api.operations import ChrononRepository
 from chronon.api.operations import add_vault as _add_vault
@@ -27,6 +28,8 @@ mcp = FastMCP(
         "status, retain working_revision, and pass it "
         "as expected_revision. To create a NEW file use create_resource (no "
         "expected_revision); write_resource only updates existing tracked files. "
+        "To change part of an existing file, use edit_resource with exact "
+        "old_text/new_text pairs instead of rewriting the whole content. "
         "Prefer one-shot writes with a meaningful message. "
         "On revision_conflict, re-read and reconcile; never retry blindly. Any "
         "result with an error field is a failed operation. Call "
@@ -244,6 +247,46 @@ def write_resource(
     return _safe(
         lambda: ChrononRepository(vault=vault).write(
             resource, content, message, author, expected_revision
+        )
+    )
+
+
+class TextEdit(BaseModel):
+    old_text: str = Field(
+        description="Exact text to replace, copied from the current content "
+        "(whitespace and line breaks included). Must be unique unless replace_all."
+    )
+    new_text: str = Field(description="Replacement text; empty deletes old_text.")
+    replace_all: bool = Field(
+        default=False, description="Replace every occurrence of old_text."
+    )
+
+
+@mcp.tool()
+def edit_resource(
+    resource: str,
+    edits: list[TextEdit],
+    expected_revision: str,
+    message: str | None = None,
+    author: str | None = None,
+    vault: str | None = None,
+) -> dict[str, Any]:
+    """Change part of an EXISTING tracked file by exact text replacement.
+
+    Use this instead of ``write_resource`` when only some spans change, so the
+    rest of a large file need not be resent. ``expected_revision`` is required:
+    pass the ``working_revision`` from the read you copied ``old_text`` from.
+    Edits apply in order, each to the result of the previous one, and all or
+    none are written. A missing or non-unique ``old_text`` fails with
+    ``edit_mismatch`` and changes nothing.
+    """
+    return _safe(
+        lambda: ChrononRepository(vault=vault).edit(
+            resource,
+            [edit.model_dump() for edit in edits],
+            message,
+            author,
+            expected_revision,
         )
     )
 
