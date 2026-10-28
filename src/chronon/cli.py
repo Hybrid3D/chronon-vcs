@@ -218,7 +218,7 @@ def _emit(value: Any, json_output: bool = False) -> None:
         vault = value.get("vault")
         if vault:
             typer.echo(f"Registered vault {vault['name']} -> {vault['path']}")
-    elif "commit" in value:
+    elif "commit" in value and "resource" in value:
         commit = value["commit"]
         typer.echo(f"[{value['resource']} {commit['seq']}] {commit['message']}")
     elif "changes" in value:
@@ -302,6 +302,12 @@ def _emit(value: Any, json_output: bool = False) -> None:
             f"Renamed {value['from']} -> {value['to']} "
             f"(id {value['id']}, {value['history_count']} commits)"
         )
+        if value.get("committed"):
+            typer.echo(f"Committed revision {value['commit']['seq']}")
+        elif value.get("reason") == "no_history":
+            typer.echo("No commits yet; nothing to record")
+        else:
+            typer.echo("Uncommitted (dirty): commit to record the rename")
     elif value.get("copied"):
         typer.echo(
             f"Copied {value['from']} -> {value['to']} "
@@ -518,13 +524,24 @@ def commit(
 def move_command(
     source: str,
     destination: str,
+    scratch: bool = typer.Option(
+        False, "--scratch", help="Rename without creating a commit."
+    ),
+    message: str | None = typer.Option(None, "--message", "-m"),
+    author: str | None = typer.Option(None, "--author"),
+    expected_revision: str | None = typer.Option(None, "--if-match"),
     json_output: bool = typer.Option(False, "--json"),
 ) -> None:
     """Rename a tracked file, keeping its full history and id."""
-    _run(
-        lambda: ChrononRepository(vault=_active_vault()).move(source, destination),
-        json_output,
-    )
+
+    def action() -> dict[str, Any]:
+        if int(scratch) + int(message is not None) != 1:
+            raise InvalidArgument("choose exactly one of --scratch or --message")
+        return ChrononRepository(vault=_active_vault()).move(
+            source, destination, message, author, expected_revision
+        )
+
+    _run(action, json_output)
 
 
 app.command("move", hidden=True)(move_command)

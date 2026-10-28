@@ -93,10 +93,23 @@ def add_resource(
 def move_resource(
     source: str,
     destination: str,
+    message: str | None = None,
+    author: str | None = None,
+    expected_revision: str | None = None,
     vault: str | None = None,
 ) -> dict[str, Any]:
-    """Rename a tracked file, preserving its full history and its resource id."""
-    return _safe(lambda: ChrononRepository(vault=vault).move(source, destination))
+    """Rename a tracked file, preserving its full history and its resource id.
+
+    With a ``message`` the rename is committed as a revision (recording the old
+    and new path) together with any uncommitted content change. Without one it
+    is an uncommitted scratch rename: the file is ``dirty`` until committed with
+    ``commit_resource``. Pass ``working_revision`` as ``expected_revision``.
+    """
+    return _safe(
+        lambda: ChrononRepository(vault=vault).move(
+            source, destination, message, author, expected_revision
+        )
+    )
 
 
 @mcp.tool()

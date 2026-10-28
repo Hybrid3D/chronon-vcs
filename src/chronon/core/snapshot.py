@@ -31,6 +31,11 @@ class Commit:
     message: str
     content_hash: str
     file: str
+    # Path the resource had when this revision was committed. ``None`` only for
+    # revisions written before paths were recorded per revision.
+    path: str | None = None
+    # Set when this revision is the first one committed after a rename.
+    renamed_from: str | None = None
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> Commit:
@@ -59,10 +64,21 @@ class Commit:
             or "\\" in filename
         ):
             raise ValueError("invalid snapshot filename")
-        return cls(seq, timestamp, author, message, digest, filename)
+        path = value.get("path")
+        renamed_from = value.get("renamed_from")
+        for item in (path, renamed_from):
+            if item is not None and (not isinstance(item, str) or not item):
+                raise ValueError("invalid commit path")
+        return cls(
+            seq, timestamp, author, message, digest, filename, path, renamed_from
+        )
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        value = asdict(self)
+        for key in ("path", "renamed_from"):
+            if value[key] is None:
+                del value[key]
+        return value
 
 
 def read_index(store: Store, resource: str) -> list[Commit]:
@@ -112,7 +128,11 @@ def create_snapshot(
         raise FileError("commit message must not be empty", resource=resource)
     commits = read_index(store, resource)
     new_hash = content_hash(content)
-    if commits and commits[-1].content_hash == new_hash:
+    latest = commits[-1] if commits else None
+    renamed_from = (
+        latest.path if latest and latest.path not in (None, resource) else None
+    )
+    if latest and latest.content_hash == new_hash and renamed_from is None:
         raise NothingToCommit(
             "content is identical to the latest commit",
             resource=resource,
@@ -121,7 +141,16 @@ def create_snapshot(
     seq = len(commits) + 1
     filename = f"{seq:04d}{snapshot_extension(resource)}"
     timestamp = iso_z(now or utc_now())
-    commit = Commit(seq, timestamp, author, message.strip(), new_hash, filename)
+    commit = Commit(
+        seq,
+        timestamp,
+        author,
+        message.strip(),
+        new_hash,
+        filename,
+        resource,
+        renamed_from,
+    )
     snapshot = store.resource_dir(resource) / filename
     if snapshot.exists():
         raise FileError("snapshot already exists", resource=resource, seq=seq)

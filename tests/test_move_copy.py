@@ -9,6 +9,7 @@ from chronon.cli import app
 from chronon.core.errors import (
     FileError,
     InvalidArgument,
+    PreconditionRequired,
     ResourceAlreadyTracked,
     ResourceNotTracked,
 )
@@ -92,11 +93,105 @@ def test_move_preserves_history_and_id(repository: ChrononRepository) -> None:
 
 def test_move_can_continue_committing(repository: ChrononRepository) -> None:
     _commit(repository, "initial")
-    repository.move("docs.yml", "renamed.yml")
+    repository.move("docs.yml", "renamed.yml", "rename")
     result = repository.set_value(
         "renamed.yml", "servers.web.port", "9091", "int", "after rename"
     )
+    assert result["commit"]["seq"] == 3
+
+
+def test_move_with_message_commits_the_rename(
+    repository: ChrononRepository,
+) -> None:
+    _commit(repository, "initial")
+
+    result = repository.move("docs.yml", "config/web.yml", "move into config")
+
+    assert result["committed"] is True
+    assert result["state"] == "clean"
     assert result["commit"]["seq"] == 2
+    assert result["commit"]["path"] == "config/web.yml"
+    assert result["commit"]["renamed_from"] == "docs.yml"
+    assert result["history_count"] == 2
+    commits = repository.history("config/web.yml")["commits"]
+    assert [c["message"] for c in commits] == ["move into config", "initial"]
+    assert commits[1]["path"] == "docs.yml"
+    assert "renamed_from" not in commits[1]
+    assert repository.status("config/web.yml")["state"] == "clean"
+    # the rename-only revision keeps the content, and is readable
+    assert (
+        repository.read("config/web.yml", at=1)["content"]
+        == repository.read("config/web.yml", at=2)["content"]
+    )
+
+
+def test_move_without_message_is_a_pending_scratch_rename(
+    repository: ChrononRepository,
+) -> None:
+    _commit(repository, "initial")
+
+    result = repository.move("docs.yml", "renamed.yml")
+
+    assert result["committed"] is False
+    assert result["state"] == "dirty"
+    status = repository.status("renamed.yml")
+    assert status["state"] == "dirty"
+    assert status["pending_rename"] == {"from": "docs.yml", "to": "renamed.yml"}
+    assert repository.history("renamed.yml")["commits"][0]["path"] == "docs.yml"
+
+    committed = repository.commit(
+        "renamed.yml", "rename it", expected_revision=status["working_revision"]
+    )
+    assert committed["commit"]["path"] == "renamed.yml"
+    assert committed["commit"]["renamed_from"] == "docs.yml"
+    after = repository.status("renamed.yml")
+    assert after["state"] == "clean"
+    assert after["pending_rename"] is None
+
+
+def test_scratch_rename_back_to_the_original_path_is_clean(
+    repository: ChrononRepository,
+) -> None:
+    _commit(repository, "initial")
+    repository.move("docs.yml", "other.yml")
+    repository.move("other.yml", "docs.yml")
+    assert repository.status("docs.yml")["state"] == "clean"
+
+
+def test_move_with_message_commits_dirty_content_too(
+    repository: ChrononRepository,
+) -> None:
+    _commit(repository, "initial")
+    revision = repository.write("docs.yml", "servers:\n  web:\n    port: 1\n")[
+        "working_revision"
+    ]
+
+    with pytest.raises(PreconditionRequired):
+        repository.move("docs.yml", "moved.yml", "both")
+    result = repository.move(
+        "docs.yml", "moved.yml", "both", expected_revision=revision
+    )
+
+    assert result["commit"]["seq"] == 2
+    assert result["commit"]["renamed_from"] == "docs.yml"
+    assert "port: 1" in repository.read("moved.yml", at=2)["content"]
+
+
+def test_move_with_message_before_first_commit_only_renames(
+    repository: ChrononRepository,
+) -> None:
+    result = repository.move("docs.yml", "early.yml", "no history yet")
+
+    assert result["committed"] is False
+    assert result["reason"] == "no_history"
+    assert result["history_count"] == 0
+
+
+def test_move_rejects_blank_message(repository: ChrononRepository) -> None:
+    _commit(repository, "initial")
+    with pytest.raises(InvalidArgument):
+        repository.move("docs.yml", "x.yml", "  ")
+    assert (repository.root / "docs.yml").exists()
 
 
 def test_move_refuses_existing_destination(repository: ChrononRepository) -> None:
@@ -226,9 +321,27 @@ def test_cli_mv_and_cp(tmp_path: Path, monkeypatch) -> None:
         == 0
     )
 
-    moved = runner.invoke(app, ["mv", "a.yml", "b.yml"])
+    bare = runner.invoke(app, ["mv", "a.yml", "b.yml"])
+    assert bare.exit_code != 0
+    assert (tmp_path / "a.yml").exists()
+
+    moved = runner.invoke(app, ["mv", "a.yml", "b.yml", "--scratch"])
     assert moved.exit_code == 0, moved.output
     assert "Renamed a.yml -> b.yml" in moved.output
+    assert "Uncommitted" in moved.output
+
+    status = json.loads(runner.invoke(app, ["status", "b.yml", "--json"]).output)
+    assert status["state"] == "dirty"
+    committed = runner.invoke(
+        app,
+        ["commit", "b.yml", "-m", "rename", "--if-match", status["working_revision"]],
+    )
+    assert committed.exit_code == 0, committed.output
+
+    again = runner.invoke(app, ["mv", "b.yml", "c0.yml", "-m", "rename again"])
+    assert again.exit_code == 0, again.output
+    assert "Committed revision 3" in again.output
+    assert runner.invoke(app, ["mv", "c0.yml", "b.yml", "-m", "back"]).exit_code == 0
     assert not (tmp_path / "a.yml").exists()
     assert (tmp_path / "b.yml").exists()
 
@@ -251,12 +364,12 @@ def test_diff_reports_rename_between_revisions(
 ) -> None:
     _commit(repository, "one")
     repository.set_value("docs.yml", "servers.web.port", "9090", "int", "two")
-    repository.move("docs.yml", "sub/renamed.yml")
+    repository.move("docs.yml", "sub/renamed.yml", "relocate")
     repository.set_value("sub/renamed.yml", "servers.web.port", "9091", "int", "three")
     repository.set_value("sub/renamed.yml", "servers.web.port", "9092", "int", "four")
 
-    # seq1/seq2 predate the move, seq3/seq4 postdate it
-    spanning = repository.diff("sub/renamed.yml", "latest~3", "latest")
+    # seq1/seq2 predate the move, seq3 is the rename, seq4/seq5 postdate it
+    spanning = repository.diff("sub/renamed.yml", "latest~4", "latest")
     assert spanning["path_change"] == {
         "from": "docs.yml",
         "to": "sub/renamed.yml",
@@ -275,3 +388,98 @@ def test_diff_reports_rename_between_revisions(
         "to": "final.yml",
         "changed": True,
     }
+
+
+@pytest.mark.parametrize("failing", ["create_snapshot", "update_state"])
+def test_move_with_message_is_atomic(
+    repository: ChrononRepository, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    from chronon.api import operations
+
+    _commit(repository, "initial")
+    repository.register_schema("docs.yml", {"type": "object"})
+    before_log = json.loads(
+        (repository.root / ".chronon/resources/docs.yml/resource.json").read_text()
+    )
+
+    if failing == "update_state":
+        monkeypatch.setattr(
+            operations,
+            "update_state",
+            lambda *a, **k: (_ for _ in ()).throw(FileError("boom")),
+        )
+    else:
+        monkeypatch.setattr(
+            operations,
+            "create_snapshot",
+            lambda *a, **k: (_ for _ in ()).throw(FileError("boom")),
+        )
+
+    with pytest.raises(FileError, match="boom"):
+        repository.move("docs.yml", "sub/moved.yml", "rename")
+
+    assert (repository.root / "docs.yml").exists()
+    assert not (repository.root / "sub/moved.yml").exists()
+    status = repository.status("docs.yml")
+    assert status["state"] == "clean"
+    assert status["history_count"] == 1
+    assert status["pending_rename"] is None
+    assert [c["message"] for c in repository.history("docs.yml")["commits"]] == [
+        "initial"
+    ]
+    assert (repository.root / ".chronon/schemas/docs.yml.schema.json").is_file()
+    assert not (repository.root / ".chronon/schemas/sub").exists()
+    after = json.loads(
+        (repository.root / ".chronon/resources/docs.yml/resource.json").read_text()
+    )
+    assert after == before_log
+    assert sorted(
+        p.name for p in (repository.root / ".chronon/resources/docs.yml").iterdir()
+    ) == sorted(["0001.yml", "index.jsonl", "resource.json", "state.json"])
+
+
+def test_discard_reverts_a_pending_rename(repository: ChrononRepository) -> None:
+    _commit(repository, "initial")
+    revision = repository.move("docs.yml", "renamed.yml")["working_revision"]
+
+    result = repository.discard("renamed.yml", expected_revision=revision)
+
+    assert result["discarded"] is True
+    assert result["resource"] == "docs.yml"
+    assert result["restored_path"] == {"from": "renamed.yml", "to": "docs.yml"}
+    assert result["state"] == "clean"
+    assert (repository.root / "docs.yml").exists()
+    assert not (repository.root / "renamed.yml").exists()
+    assert repository.status("docs.yml")["pending_rename"] is None
+    assert repository.history("docs.yml")["commits"][0]["path"] == "docs.yml"
+
+
+def test_discard_reverts_rename_and_content_together(
+    repository: ChrononRepository,
+) -> None:
+    _commit(repository, "initial")
+    original = repository.read("docs.yml")["content"]
+    repository.move("docs.yml", "renamed.yml")
+    revision = repository.write(
+        "renamed.yml",
+        "k: 1\n",
+        expected_revision=repository.status("renamed.yml")["working_revision"],
+    )["working_revision"]
+
+    repository.discard("renamed.yml", expected_revision=revision)
+
+    assert repository.read("docs.yml")["content"] == original
+    assert repository.status("docs.yml")["state"] == "clean"
+
+
+def test_discard_refuses_when_old_path_is_taken(
+    repository: ChrononRepository,
+) -> None:
+    _commit(repository, "initial")
+    revision = repository.move("docs.yml", "renamed.yml")["working_revision"]
+    (repository.root / "docs.yml").write_text("x: 1\n", encoding="utf-8")
+
+    with pytest.raises(FileError):
+        repository.discard("renamed.yml", expected_revision=revision)
+    assert (repository.root / "renamed.yml").exists()
+    assert repository.status("renamed.yml")["state"] == "dirty"

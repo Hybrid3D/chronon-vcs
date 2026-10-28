@@ -95,6 +95,12 @@ def resource_state(store: Store, resource: str) -> dict[str, Any]:
         state = "dirty"
     else:
         state = "foreign"
+    latest_path = commits[-1].path if commits else None
+    pending_rename = None
+    if latest_path is not None and latest_path != resource:
+        pending_rename = {"from": latest_path, "to": resource}
+        if state == "clean":
+            state = "dirty"
     return {
         "resource": resource,
         "id": resource_id,
@@ -107,4 +113,5 @@ def resource_state(store: Store, resource: str) -> dict[str, Any]:
         "history_count": len(commits),
         "latest_commit_at": commits[-1].timestamp if commits else None,
         "mtime": working.stat().st_mtime,
+        "pending_rename": pending_rename,
     }

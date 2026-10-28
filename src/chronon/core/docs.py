@@ -163,8 +163,9 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
         f'`create_resource(resource="<path>", content="...", message="..."{mcp_vault})` |',
         "| Start tracking a file that already exists on disk | "
         f'`add_resource(resource="<path>"{mcp_vault})` |',
-        f'| Rename a tracked file | `move_resource(source="<old>", '
-        f'destination="<new>"{mcp_vault})` |',
+        "| Rename a tracked file + commit the rename | "
+        f'`move_resource(source="<old>", destination="<new>", message="...", '
+        f'expected_revision="..."{mcp_vault})` |',
         f'| Copy to a new independent resource | `copy_resource(source="<src>", '
         f'destination="<dst>"{mcp_vault})` |',
     ]
@@ -173,6 +174,10 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
             "| Save scratch content | "
             f'`write_resource(resource="<path>", content="...", '
             f'expected_revision="..."{mcp_vault})` |'
+        )
+        mcp_rows.append(
+            "| Rename without committing (then `commit_resource`) | "
+            f'`move_resource(source="<old>", destination="<new>"{mcp_vault})` |'
         )
     mcp_rows += [
         "| Replace content of an existing file + commit | "
@@ -194,7 +199,7 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
         f'`path_history(resource="<path>", path="a.b.c"{mcp_vault})` |',
         f'| Full commit log | `history_resource(resource="<path>"{mcp_vault})` |',
         f'| Validate current content | `validate_resource(resource="<path>"{mcp_vault})` |',
-        "| Discard uncommitted edits | "
+        "| Discard uncommitted edits (and a pending rename) | "
         f'`discard_changes(resource="<path>", expected_revision="..."{mcp_vault})` |',
         "| Restore an old revision + commit | "
         f'`rollback_resource(resource="<path>", at="<rev>", message="...", '
@@ -211,13 +216,18 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
         "| Create a NEW file (first write; no --if-match) | "
         f'`{command} write <path> --stdin --message "..."` |',
         f"| Start tracking a file already on disk | `{command} add <path>` |",
-        f"| Rename a tracked file (keeps history) | `{command} mv <old> <new>` |",
+        "| Rename a tracked file + commit the rename | "
+        f'`{command} mv <old> <new> --message "..."` |',
         f"| Copy a tracked file to a new path | `{command} cp <src> <dst>` |",
     ]
     if allow_scratch:
         cli_rows.append(
             "| Save scratch content without committing | "
             f"`{command} write <path> --stdin --scratch --if-match <working_revision>` |"
+        )
+        cli_rows.append(
+            "| Rename without committing (then `commit`) | "
+            f"`{command} mv <old> <new> --scratch` |"
         )
     cli_rows += [
         "| Replace content + commit in one step | "
@@ -235,7 +245,7 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
         f"| Read past content | `{command} show <path> <rev>` |",
         f"| History of one value | `{command} path-history <path> --path a.b.c` |",
         f"| Full commit log | `{command} log <path>` |",
-        f"| Discard uncommitted edits | `{command} discard <path>` |",
+        f"| Discard uncommitted edits (and a pending rename) | `{command} discard <path>` |",
         "| Restore an old revision (as a new commit) | "
         f'`{command} rollback <path> <rev> --message "..."` |',
         "| Accept an edit made outside Chronon | get `working_revision`, then "
@@ -298,8 +308,10 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
 - History is per file, not per repository: each tracked file has its own
   independent, linear, immutable timeline. There is no multi-file atomic commit.
 - For YAML/JSON, diffs are structural (`path: old -> new`), not line-based text.
-- `move_resource`/`chronon mv` keeps history; a rename spanning the diff range
-  shows as a `renamed: old -> new` line. `copy_resource`/`chronon cp` makes a
+- `move_resource`/`chronon mv` keeps history. A rename is recorded as its own
+  revision (with the old and new path) when you pass a commit message; every
+  revision stores the path it had. A rename spanning the diff range shows as a
+  `renamed: old -> new` line. `copy_resource`/`chronon cp` makes a
   fresh resource (new id, history from revision 0) that records where it was
   copied from.
 - Prefer one-shot writes with a commit message over separate save-then-commit;

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import copy
 import getpass
 import json
 import os
 import shutil
-from collections.abc import Iterator, Sequence
-from contextlib import ExitStack, contextmanager
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -234,6 +235,35 @@ def get_agent_instructions(
         resolve_vault(vault)
         return render_vault_section(vault, allow_scratch=allow_scratch)
     return render_section(allow_scratch=allow_scratch)
+
+
+def _missing_dirs(path: Path) -> list[Path]:
+    """Directories that do not exist yet on the way to ``path``, deepest first."""
+    missing: list[Path] = []
+    while not path.exists() and path != path.parent:
+        missing.append(path)
+        path = path.parent
+    return missing
+
+
+def _remove_dirs(directories: list[Path]) -> None:
+    for directory in directories:
+        with suppress(OSError):
+            directory.rmdir()
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _restore_bytes(path: Path, data: bytes | None) -> None:
+    if data is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.write_bytes(data)
 
 
 def _author(author: str | None) -> str:
@@ -582,12 +612,24 @@ class ChrononRepository:
                 break
         return chosen
 
-    def move(self, source: str | Path, destination: str | Path) -> dict[str, Any]:
+    def move(
+        self,
+        source: str | Path,
+        destination: str | Path,
+        message: str | None = None,
+        author: str | None = None,
+        expected_revision: str | None = None,
+    ) -> dict[str, Any]:
         """Rename a tracked file, carrying its full history and id along.
 
-        The path change is appended to the descriptor's ``path_log`` so
-        ``chronon diff`` can report the rename between two points in time.
+        With a ``message`` the rename is committed as a revision in the same
+        step (any uncommitted content change is committed with it); the move and
+        the commit succeed or fail together. Without one the rename is saved as
+        an uncommitted scratch change: the resource shows as ``dirty`` with a
+        ``pending_rename`` until it is committed (or discarded).
         """
+        if message is not None and not message.strip():
+            raise InvalidArgument("commit message must not be empty")
         source, destination = self._select_pair(source, destination)
         origin = self.store.require_tracked(source)
         target = self.store.normalize_resource(destination)
@@ -596,31 +638,83 @@ class ChrononRepository:
                 "source and destination are the same path", resource=origin
             )
         with self._lock_pair(origin, target):
-            origin_file = self.store.root / origin
-            target_file = self.store.root / target
-            if not origin_file.is_file():
+            if not (self.store.root / origin).is_file():
                 raise FileError("working copy does not exist", resource=origin)
             self._check_destination_free(target)
 
-            origin_meta = self.store.resource_dir(origin)
-            target_meta = self.store.resource_dir(target)
-            descriptor = self.store.read_descriptor(origin)
-            resource_id = descriptor.get("id") or new_resource_id()
-            prior_log = self._path_log(origin, descriptor)
+            has_history = bool(read_index(self.store, origin))
+            commit_now = message is not None and has_history
+            if commit_now or expected_revision is not None:
+                status = resource_state(self.store, origin)
+                self._check_working_revision(origin, status, expected_revision)
+            if commit_now:
+                self._validate(origin, self._working_content(origin))
 
+            moved = self._relocate(
+                origin, target, message if commit_now else None, author
+            )
+            result: dict[str, Any] = {
+                "moved": True,
+                "id": moved["id"],
+                "from": origin,
+                "to": target,
+                "path_log": moved["path_log"],
+                "committed": moved["commit"] is not None,
+            }
+            if moved["commit"] is not None:
+                result["commit"] = moved["commit"].as_dict()
+            elif message is not None:
+                result["reason"] = "no_history"
+            result["history_count"] = len(read_index(self.store, target))
+            return self._with_working_state(result, target)
+
+    def _relocate(
+        self,
+        origin: str,
+        target: str,
+        message: str | None,
+        author: str | None,
+    ) -> dict[str, Any]:
+        """Rename ``origin`` to ``target`` (and commit it, given a ``message``).
+
+        The caller holds both resource locks and has checked preconditions. Every
+        step is undone if a later one fails, so the rename and its commit land
+        together or not at all.
+        """
+        origin_file = self.store.root / origin
+        target_file = self.store.root / target
+        origin_meta = self.store.resource_dir(origin)
+        target_meta = self.store.resource_dir(target)
+        descriptor = self.store.read_descriptor(origin)
+        original_descriptor = copy.deepcopy(descriptor)
+        resource_id = descriptor.get("id") or new_resource_id()
+        prior_log = self._path_log(origin, descriptor)
+        commit: Commit | None = None
+        undo: list[Callable[[], None]] = []
+        created_dirs = [
+            directory
+            for parent in (
+                target_meta.parent,
+                target_file.parent,
+                self._schema_path(target).parent,
+            )
+            for directory in _missing_dirs(parent)
+        ]
+        undo.append(lambda: _remove_dirs(created_dirs))
+        try:
             target_meta.parent.mkdir(parents=True, exist_ok=True)
             target_file.parent.mkdir(parents=True, exist_ok=True)
             if target_meta.exists():
                 target_meta.rmdir()
             os.rename(origin_meta, target_meta)
-            moved_schema = self._move_schema(origin, target)
+            undo.append(lambda: os.rename(target_meta, origin_meta))
+            if self._move_schema(origin, target):
+                undo.append(lambda: self._move_schema(target, origin))
             try:
                 os.rename(origin_file, target_file)
             except OSError as exc:
-                os.rename(target_meta, origin_meta)
-                if moved_schema:
-                    self._move_schema(target, origin)
                 raise FileError("cannot move working copy", resource=target) from exc
+            undo.append(lambda: os.rename(target_file, origin_file))
 
             descriptor["id"] = resource_id
             descriptor["resource"] = target
@@ -630,21 +724,45 @@ class ChrononRepository:
             ]
             descriptor.pop("previous_paths", None)
             atomic_write_json(self.store.descriptor_path(target), descriptor)
-            self.store.forget_id_cache(origin)
-            self.store.forget_id_cache(target)
-            self._prune_empty_parents(
-                origin_meta.parent, self.store.metadata / "resources"
+            undo.append(
+                lambda: atomic_write_json(
+                    self.store.descriptor_path(target), original_descriptor
+                )
             )
 
-            commits = read_index(self.store, target)
-            return {
-                "moved": True,
-                "id": resource_id,
-                "from": origin,
-                "to": target,
-                "path_log": descriptor["path_log"],
-                "history_count": len(commits),
-            }
+            if message is not None:
+                index_path = target_meta / "index.jsonl"
+                state_path = target_meta / "state.json"
+                prior_index = _read_bytes(index_path)
+                prior_state = _read_bytes(state_path)
+                prior_names = set(os.listdir(target_meta))
+
+                def undo_commit() -> None:
+                    for name in set(os.listdir(target_meta)) - prior_names:
+                        (target_meta / name).unlink(missing_ok=True)
+                    _restore_bytes(index_path, prior_index)
+                    _restore_bytes(state_path, prior_state)
+
+                undo.append(undo_commit)
+                content = self._working_content(target)
+                commit = create_snapshot(
+                    self.store, target, content, message, _author(author)
+                )
+                update_state(self.store, target, content, commit.seq)
+        except BaseException:
+            for step in reversed(undo):
+                with suppress(OSError):
+                    step()
+            raise
+        finally:
+            self.store.forget_id_cache(origin)
+            self.store.forget_id_cache(target)
+        self._prune_empty_parents(origin_meta.parent, self.store.metadata / "resources")
+        return {
+            "id": resource_id,
+            "path_log": descriptor["path_log"],
+            "commit": commit,
+        }
 
     def copy(self, source: str | Path, destination: str | Path) -> dict[str, Any]:
         """Copy a tracked file to a new path as an independent resource.
@@ -843,8 +961,16 @@ class ChrononRepository:
         path_log = self._path_log(relative)
         from_when = from_commit.timestamp if from_commit else None
         to_when = to_commit.timestamp if to_commit else None
-        from_path = self._path_at(path_log, from_when)
-        to_path = self._path_at(path_log, to_when)
+        from_path = (
+            from_commit.path
+            if from_commit and from_commit.path
+            else self._path_at(path_log, from_when)
+        )
+        to_path = (
+            to_commit.path
+            if to_commit and to_commit.path
+            else self._path_at(path_log, to_when)
+        )
 
         return {
             "resource": relative,
@@ -1034,9 +1160,17 @@ class ChrononRepository:
         force: bool = False,
         expected_revision: str | None = None,
     ) -> dict[str, Any]:
+        """Restore the latest committed content and, if a rename is pending,
+        the latest committed path."""
         resource = self._select(resource)
         relative = self.store.require_tracked(resource)
-        with resource_operation_lock(self.store, relative):
+        peeked = resource_state(self.store, relative).get("pending_rename")
+        lock = (
+            self._lock_pair(relative, peeked["from"])
+            if peeked
+            else resource_operation_lock(self.store, relative)
+        )
+        with lock:
             status = resource_state(self.store, relative)
             if status["state"] == "foreign" and not force:
                 raise ForeignChange(
@@ -1051,17 +1185,30 @@ class ChrononRepository:
                 raise NothingToCommit(
                     "resource has no committed state to restore", resource=relative
                 )
+            pending = status.get("pending_rename")
+            if (pending or {}).get("from") != (peeked or {}).get("from"):
+                raise RevisionConflict(
+                    "resource was renamed while discarding",
+                    resource=relative,
+                    hint="read the status again before retrying",
+                )
+            if pending:
+                self._check_destination_free(pending["from"])
             latest = read_snapshot(self.store, relative, commits[-1])
             atomic_write(self.store.working_path(relative), latest)
             update_state(self.store, relative, latest, commits[-1].seq)
-            return self._with_working_state(
-                {
-                    "resource": relative,
-                    "discarded": True,
-                    "seq": commits[-1].seq,
-                },
-                relative,
-            )
+            final = relative
+            if pending:
+                self._relocate(relative, pending["from"], None, None)
+                final = pending["from"]
+            result: dict[str, Any] = {
+                "resource": final,
+                "discarded": True,
+                "seq": commits[-1].seq,
+            }
+            if pending:
+                result["restored_path"] = {"from": relative, "to": final}
+            return self._with_working_state(result, final)
 
     def accept_foreign(
         self,
