@@ -646,16 +646,36 @@ def list_command(
     _run(lambda: ChrononRepository(vault=_active_vault()).list_resources(), json_output)
 
 
+LINES_OPTION = typer.Option(
+    None,
+    "--lines",
+    help="Only lines START:END (1-based, inclusive; either side may be omitted).",
+)
+
+
+def _line_range(lines: str | None) -> tuple[int | None, int | None]:
+    if lines is None:
+        return None, None
+    start, sep, end = lines.partition(":")
+    try:
+        if not sep:
+            return int(start), int(start)
+        return (int(start) if start else None, int(end) if end else None)
+    except ValueError as exc:
+        raise InvalidArgument("--lines must look like START:END", lines=lines) from exc
+
+
 @app.command("read")
 def read_command(
     resource: str,
     at: str = typer.Option("working", "--at"),
     parsed: bool = typer.Option(False, "--parsed"),
+    lines: str | None = LINES_OPTION,
     json_output: bool = typer.Option(False, "--json"),
 ) -> None:
     def action() -> Any:
         result = ChrononRepository(vault=_active_vault()).read(
-            resource, at, "parsed" if parsed else "raw"
+            resource, at, "parsed" if parsed else "raw", *_line_range(lines)
         )
         if not parsed and not json_output:
             return result["content"]
@@ -703,11 +723,12 @@ def show_command(
     resource: str,
     revision: str,
     parsed: bool = typer.Option(False, "--parsed"),
+    lines: str | None = LINES_OPTION,
     json_output: bool = typer.Option(False, "--json"),
 ) -> None:
     def action() -> Any:
         result = ChrononRepository(vault=_active_vault()).read(
-            resource, revision, "parsed" if parsed else "raw"
+            resource, revision, "parsed" if parsed else "raw", *_line_range(lines)
         )
         if not parsed and not json_output:
             return result["content"]

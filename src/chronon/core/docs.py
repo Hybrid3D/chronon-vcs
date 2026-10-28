@@ -159,6 +159,8 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
     mcp_rows = [
         f'| List managed files | `list_directory(directory="."{mcp_vault})` |',
         f'| Read current content | `read_resource(resource="<path>"{mcp_vault})` |',
+        "| Read only some lines of a large file | "
+        f'`read_resource(resource="<path>", start_line=120, end_line=200{mcp_vault})` |',
         "| Create a NEW file (first write; no revision needed) | "
         f'`create_resource(resource="<path>", content="...", message="..."{mcp_vault})` |',
         "| Start tracking a file that already exists on disk | "
@@ -216,6 +218,8 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
     cli_rows = [
         f"| List managed files | `{command} ls [directory]` |",
         f"| Read current content | `{command} read <path>` |",
+        "| Read only some lines of a large file | "
+        f"`{command} read <path> --lines 120:200` |",
         "| Create a NEW file (first write; no --if-match) | "
         f'`{command} write <path> --stdin --message "..."` |',
         f"| Start tracking a file already on disk | `{command} add <path>` |",
@@ -334,7 +338,10 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
   read, whitespace included; it must be unique unless `replace_all`) and its
   `new_text`. Several edits apply in order, all or none. It always needs
   `expected_revision`/`--if-match`. On `edit_mismatch`, re-read and rebuild the
-  edit from the current content.
+  edit from the current content. For a large file, read just the lines you
+  need (`start_line`/`end_line`, CLI `--lines START:END`); the
+  `working_revision` of a ranged read covers the whole file and is valid for
+  the edit.
 - Before mutating a tracked file, read it or inspect status and retain the opaque
   `working_revision`. With MCP pass it back as `expected_revision`; with the CLI
   pass it as `--if-match`. On `revision_conflict`, re-read and reconcile; never

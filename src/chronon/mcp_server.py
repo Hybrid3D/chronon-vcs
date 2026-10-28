@@ -29,7 +29,9 @@ mcp = FastMCP(
         "as expected_revision. To create a NEW file use create_resource (no "
         "expected_revision); write_resource only updates existing tracked files. "
         "To change part of an existing file, use edit_resource with exact "
-        "old_text/new_text pairs instead of rewriting the whole content. "
+        "old_text/new_text pairs instead of rewriting the whole content; for a "
+        "large file, read only the lines you need with read_resource "
+        "start_line/end_line. "
         "Prefer one-shot writes with a meaningful message. "
         "On revision_conflict, re-read and reconcile; never retry blindly. Any "
         "result with an error field is a failed operation. Call "
@@ -177,10 +179,22 @@ def read_resource(
     resource: str,
     at: str = "working",
     format: str = "raw",
+    start_line: int | None = None,
+    end_line: int | None = None,
     vault: str | None = None,
 ) -> dict[str, Any]:
-    """Read a working copy or a committed revision."""
-    return _safe(lambda: ChrononRepository(vault=vault).read(resource, at, format))
+    """Read a working copy or a committed revision.
+
+    For a large file, pass ``start_line``/``end_line`` (1-based, inclusive; raw
+    format only) to get just those lines; the result's ``lines`` reports the
+    range and ``total_lines``. Its ``working_revision`` covers the whole file,
+    so it can be passed to ``edit_resource`` as ``expected_revision``.
+    """
+    return _safe(
+        lambda: ChrononRepository(vault=vault).read(
+            resource, at, format, start_line, end_line
+        )
+    )
 
 
 @mcp.tool()

@@ -33,6 +33,9 @@ chronon commit config.yml -m "track initial configuration" --if-match '<rev>'
 # Replace content (--content, --file, or --stdin)
 chronon write note.md --content '# New text' -m "replace note" --if-match '<rev>'
 
+# Read only lines 120-200 of a large file (also `show`; `120:` or `:40` work)
+chronon read note.md --lines 120:200 --json
+
 # Change part of a file (exact text, unique unless --replace-all; --if-match required)
 chronon edit note.md --old 'launches in October' --new 'launches in November' \
   -m "move launch date" --if-match '<rev>'
@@ -117,7 +120,7 @@ invoking it. This is an instruction, not an access-control boundary.
 | `init [DIR]` | Initialize a repository, optionally `--register NAME` |
 | `add FILE...` | Start tracking existing files |
 | `status [FILE]`, `list`, `ls [DIR]` | Show states and tracked files |
-| `read FILE`, `show FILE REV` | Read working or historical content |
+| `read FILE`, `show FILE REV` | Read working or historical content (`--lines A:B`) |
 | `write FILE` | Replace (or create) content, optionally committing |
 | `edit FILE` | Replace exact text spans in an existing file |
 | `commit FILE` | Commit one working copy |

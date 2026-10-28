@@ -313,3 +313,107 @@ def test_cli_edit_with_old_new_and_edits_file(
         app, ["edit", "note.md", "--old", "time", "--new", "x", "-m", "blind"]
     )
     assert unpinned.exit_code == 7
+
+
+LINES = "one\ntwo\nthree\nfour\n"
+
+
+@pytest.mark.parametrize(
+    ("content", "start", "end", "window", "lines"),
+    [
+        (LINES, 2, 3, "two\nthree\n", (2, 3, 4)),
+        (LINES, 3, None, "three\nfour\n", (3, 4, 4)),
+        (LINES, None, 1, "one\n", (1, 1, 4)),
+        (LINES, 4, 99, "four\n", (4, 4, 4)),
+        ("one\ntwo", 2, 2, "two", (2, 2, 2)),
+        ("one\r\ntwo\r\n", 1, 1, "one\r\n", (1, 1, 2)),
+        ("one\n\n\nfour\n", 2, 3, "\n\n", (2, 3, 4)),
+    ],
+)
+def test_read_line_range(
+    tmp_path: Path,
+    content: str,
+    start: int | None,
+    end: int | None,
+    window: str,
+    lines: tuple[int, int, int],
+) -> None:
+    init_repository(tmp_path)
+    repository = ChrononRepository(tmp_path)
+    repository.create("lines.txt", content, message="initial")
+
+    result = repository.read("lines.txt", start_line=start, end_line=end)
+
+    assert result["content"] == window
+    assert result["lines"] == dict(
+        zip(("start_line", "end_line", "total_lines"), lines, strict=True)
+    )
+    assert result["working_revision"] == _rev(repository, "lines.txt")
+
+
+def test_read_line_range_of_a_past_revision(repository: ChrononRepository) -> None:
+    repository.write(
+        "note.md", "replaced\n", message="replace", expected_revision=_rev(repository)
+    )
+
+    result = repository.read("note.md", at="1", start_line=3, end_line=3)
+
+    assert result["content"] == "The pilot launches in October.\n"
+    assert result["revision"]["seq"] == 1
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "format"),
+    [(0, 1, "raw"), (3, 2, "raw"), (99, None, "raw"), (1, 2, "parsed")],
+)
+def test_read_rejects_bad_line_ranges(
+    repository: ChrononRepository, start: int, end: int | None, format: str
+) -> None:
+    with pytest.raises(InvalidArgument):
+        repository.read("note.md", format=format, start_line=start, end_line=end)
+
+
+def test_ranged_read_revision_is_valid_for_edit(
+    repository: ChrononRepository, monkeypatch
+) -> None:
+    monkeypatch.chdir(repository.root)
+    _, window = asyncio.run(
+        mcp.call_tool(
+            "read_resource", {"resource": "note.md", "start_line": 3, "end_line": 3}
+        )
+    )
+    assert window["content"] == "The pilot launches in October.\n"
+    assert window["lines"]["total_lines"] == 8
+
+    _, edited = asyncio.run(
+        mcp.call_tool(
+            "edit_resource",
+            {
+                "resource": "note.md",
+                "edits": [{"old_text": window["content"], "new_text": "Delayed.\n"}],
+                "message": "delay",
+                "expected_revision": window["working_revision"],
+            },
+        )
+    )
+
+    assert edited["committed"] is True
+    assert _working(repository) == NOTE.replace(
+        "The pilot launches in October.\n", "Delayed.\n"
+    )
+
+
+def test_cli_read_and_show_lines(repository: ChrononRepository, monkeypatch) -> None:
+    monkeypatch.chdir(repository.root)
+
+    assert runner.invoke(app, ["read", "note.md", "--lines", "1:1"]).output == (
+        "# Plan\n"
+    )
+    assert runner.invoke(app, ["read", "note.md", "--lines", "7:"]).output == (
+        "- budget\n- budget\n"
+    )
+    assert runner.invoke(app, ["show", "note.md", "1", "--lines", "3"]).output == (
+        "The pilot launches in October.\n"
+    )
+    bad = runner.invoke(app, ["read", "note.md", "--lines", "a:b"])
+    assert bad.exit_code == 4

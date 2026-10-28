@@ -289,6 +289,38 @@ def _commit_ref(ref: str, commit: Commit | None) -> dict[str, Any]:
     }
 
 
+def _line_window(
+    content: str, start_line: int | None, end_line: int | None, resource: str
+) -> tuple[str, dict[str, int]]:
+    """Cut 1-based, inclusive lines out of ``content``, line endings intact.
+
+    Only ``\n`` ends a line (a ``\r`` stays on its line), matching how editors
+    and ``old_text`` see the file.
+    """
+    lines = content.split("\n")
+    total = len(lines) - (1 if lines[-1] == "" else 0)
+    start = 1 if start_line is None else start_line
+    if start < 1:
+        raise InvalidArgument("start_line must be 1 or greater", start_line=start)
+    if end_line is not None and end_line < start:
+        raise InvalidArgument(
+            "end_line must not be before start_line",
+            start_line=start,
+            end_line=end_line,
+        )
+    if start > total:
+        raise InvalidArgument(
+            "start_line is past the end of the file",
+            resource=resource,
+            start_line=start,
+            total_lines=total,
+        )
+    end = total if end_line is None else min(end_line, total)
+    # Every piece but the last was followed by "\n" in the original.
+    window = "\n".join(lines[start - 1 : end]) + ("\n" if end < len(lines) else "")
+    return window, {"start_line": start, "end_line": end, "total_lines": total}
+
+
 def _count_matches(content: str, needle: str) -> int:
     """Count occurrences of ``needle``, overlapping ones included, so that an
     edit anchored on text like ``"aa"`` inside ``"aaa"`` is reported as
@@ -989,19 +1021,38 @@ class ChrononRepository:
         return read_snapshot(self.store, resource, resolved.commit), resolved.commit
 
     def read(
-        self, resource: str | Path, at: str | int = "working", format: str = "raw"
+        self,
+        resource: str | Path,
+        at: str | int = "working",
+        format: str = "raw",
+        start_line: int | None = None,
+        end_line: int | None = None,
     ) -> dict[str, Any]:
+        """Read content, optionally only lines ``start_line``..``end_line``.
+
+        A line range needs ``raw`` format. The ``working_revision`` of a ranged
+        read still identifies the whole working copy, so it is a valid
+        ``expected_revision`` for a later write or edit.
+        """
         resource = self._select(resource)
         relative = self.store.require_tracked(resource)
-        content, commit = self._content_at(relative, at)
         if format not in {"raw", "parsed"}:
             raise InvalidArgument("read format must be raw or parsed", format=format)
+        ranged = start_line is not None or end_line is not None
+        if ranged and format != "raw":
+            raise InvalidArgument("a line range needs raw format", format=format)
+        content, commit = self._content_at(relative, at)
+        lines: dict[str, int] | None = None
+        if ranged:
+            content, lines = _line_window(content, start_line, end_line, relative)
         value = content if format == "raw" else parse_content(content, relative)
         result = {
             "resource": relative,
             "revision": _commit_ref(str(at), commit),
             "content": value,
         }
+        if lines is not None:
+            result["lines"] = lines
         if isinstance(value, str):
             result["encoding"] = "utf-8"
             result["lossy"] = has_lone_surrogates(value)
