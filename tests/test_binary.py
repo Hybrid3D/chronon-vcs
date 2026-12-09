@@ -58,7 +58,7 @@ def test_vault_config_is_honoured(tmp_path: Path) -> None:
     init_repository(tmp_path)
     config = tmp_path / ".chronon" / "config.toml"
     config.write_text(config.read_text() + '\n[files]\ntext_extensions = [".notes"]\n')
-    (tmp_path / "a.notes").write_text("hello\n")
+    (tmp_path / "a.notes").write_text("hello\n", newline="\n")
     repo = ChrononRepository(tmp_path)
     repo.add("a.notes")
     assert repo.read("a.notes")["content"] == "hello\n"

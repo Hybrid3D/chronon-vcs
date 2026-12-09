@@ -29,7 +29,7 @@ CONTENT = "servers:\n  web:\n    port: 8080\n"
 def repository(tmp_path: Path) -> ChrononRepository:
     init_repository(tmp_path)
     (tmp_path / "conf").mkdir()
-    (tmp_path / "conf/web.yml").write_text(CONTENT, encoding="utf-8")
+    (tmp_path / "conf/web.yml").write_text(CONTENT, encoding="utf-8", newline="\n")
     repo = ChrononRepository(tmp_path)
     repo.add("conf/web.yml")
     revision = repo.read("conf/web.yml")["working_revision"]
@@ -231,7 +231,9 @@ def test_a_file_reappearing_outside_chronon_is_foreign(
 ) -> None:
     repository.delete("conf/web.yml", "retire")
     (repository.root / "conf").mkdir()
-    (repository.root / "conf/web.yml").write_text("hand: made\n", encoding="utf-8")
+    (repository.root / "conf/web.yml").write_text(
+        "hand: made\n", encoding="utf-8", newline="\n"
+    )
 
     assert repository.status("conf/web.yml")["state"] == "foreign"
     committed = repository.commit("conf/web.yml", "adopt the hand-made file")
@@ -370,7 +372,9 @@ def test_delete_refuses_uncommitted_changes(repository: ChrononRepository) -> No
 
 
 def test_delete_refuses_a_foreign_change(repository: ChrononRepository) -> None:
-    (repository.root / "conf/web.yml").write_text("edited: 1\n", encoding="utf-8")
+    (repository.root / "conf/web.yml").write_text(
+        "edited: 1\n", encoding="utf-8", newline="\n"
+    )
 
     with pytest.raises(ForeignChange):
         repository.delete("conf/web.yml", "retire")
@@ -379,7 +383,7 @@ def test_delete_refuses_a_foreign_change(repository: ChrononRepository) -> None:
 
 def test_delete_refuses_a_resource_without_commits(tmp_path: Path) -> None:
     init_repository(tmp_path)
-    (tmp_path / "new.yml").write_text("a: 1\n", encoding="utf-8")
+    (tmp_path / "new.yml").write_text("a: 1\n", encoding="utf-8", newline="\n")
     repo = ChrononRepository(tmp_path)
     repo.add("new.yml")
 
@@ -427,7 +431,7 @@ def test_empty_message_is_rejected(repository: ChrononRepository) -> None:
 def test_move_and_copy_cannot_use_a_deleted_path(
     repository: ChrononRepository,
 ) -> None:
-    (repository.root / "other.yml").write_text("o: 1\n", encoding="utf-8")
+    (repository.root / "other.yml").write_text("o: 1\n", encoding="utf-8", newline="\n")
     repository.add("other.yml")
     repository.commit(
         "other.yml", "other", expected_revision=_revision(repository, "other.yml")
@@ -500,7 +504,7 @@ def test_deletion_commit_round_trips_and_rejects_a_snapshot() -> None:
 def test_cli_rm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     assert runner.invoke(app, ["init", "."]).exit_code == 0
-    (tmp_path / "a.yml").write_text("k: 1\n", encoding="utf-8")
+    (tmp_path / "a.yml").write_text("k: 1\n", encoding="utf-8", newline="\n")
     assert runner.invoke(app, ["add", "a.yml"]).exit_code == 0
     revision = json.loads(runner.invoke(app, ["status", "a.yml", "--json"]).output)[
         "working_revision"
