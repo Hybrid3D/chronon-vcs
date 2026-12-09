@@ -342,6 +342,15 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
   need (`start_line`/`end_line`, CLI `--lines START:END`); the
   `working_revision` of a ranged read covers the whole file and is valid for
   the edit.
+- A file is text or binary by its extension: documents, data and source formats
+  (`.md`, `.yaml`, `.json`, `.py`, ...) and files without an extension are
+  text; anything else (`.png`, `.pdf`, `.zip`, ...) is binary, and results say
+  `binary: true`. A binary file is versioned like any other, but a read returns
+  only its `size` and `content_hash` unless you ask for `format="base64"`, and
+  it is changed only by replacing it whole with its bytes (`content_base64` on
+  `create_resource`/`write_resource`; CLI `write --file`). It has no line
+  ranges, partial edits, value paths, schemas or text diff: a diff reports
+  only whether it `changed` and the byte sizes.
 - Before mutating a tracked file, read it or inspect status and retain the opaque
   `working_revision`. With MCP pass it back as `expected_revision`; with the CLI
   pass it as `--if-match`. On `revision_conflict`, re-read and reconcile; never

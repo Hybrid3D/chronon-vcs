@@ -72,6 +72,7 @@ def resource_state(store: Store, resource: str) -> dict[str, Any]:
         return {
             "resource": resource,
             "id": resource_id,
+            "binary": store.is_binary(resource),
             "state": "missing",
             "working_hash": None,
             "working_generation": generation,
@@ -104,6 +105,7 @@ def resource_state(store: Store, resource: str) -> dict[str, Any]:
     return {
         "resource": resource,
         "id": resource_id,
+        "binary": store.is_binary(resource),
         "state": state,
         "working_hash": working_hash,
         "working_generation": generation,

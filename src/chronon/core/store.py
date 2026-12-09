@@ -18,6 +18,7 @@ from .errors import (
     RepositoryNotFound,
     ResourceNotTracked,
 )
+from .filetype import is_binary_path
 from .text import encode_working_text, read_working_text
 
 
@@ -255,6 +256,10 @@ class Store:
         if relative.parts and relative.parts[0] == ".chronon":
             raise FileError(".chronon metadata cannot be listed", path=str(relative))
         return "." if not relative.parts else relative.as_posix()
+
+    def is_binary(self, resource: str | Path) -> bool:
+        """True when the resource is versioned as binary (see core/filetype)."""
+        return is_binary_path(self.normalize_resource(resource), self.config)
 
     def working_path(self, resource: str | Path) -> Path:
         return self.root / self.normalize_resource(resource)

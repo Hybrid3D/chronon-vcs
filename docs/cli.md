@@ -83,6 +83,33 @@ Revisions can be `1`, `working`, `latest`, `latest~3`, `2026-08-01`,
 `2026-08-01T13:30:00+09:00`, or `7d ago` / `3h ago` / `30m ago`. YAML and JSON
 diffs are structural by default (`--format auto|structural|text|both`).
 
+## Binary files
+
+```bash
+chronon add img/logo.png && chronon commit img/logo.png -m "add logo" --if-match '<rev>'
+cp ~/new-logo.png img/logo.png                    # outside change: state `foreign`
+chronon commit img/logo.png -m "new logo"
+chronon write img/logo.png --file new.png -m "replace logo"
+chronon show img/logo.png 1 -o old-logo.png       # or redirect: > old-logo.png
+chronon diff img/logo.png --from 1 --to 2         # Binary files differ (A -> B bytes)
+```
+
+Files are text or binary by extension. Documents, data and source formats
+(`.md`, `.yaml`, `.json`, `.csv`, `.py`, `.svg`, ...) and files with no
+extension are text; any other extension is binary. Binary files are versioned
+byte for byte like text, with history, rollback and rename, but have no
+text diff (only whether they changed and their sizes), no `--lines`, `edit`,
+`set`/`unset` or schema, and are replaced only as a whole (`write --file` or
+`--stdin`, not `--content`). `read`/`show` print a binary file's bytes when
+stdout is redirected, write them to `-o FILE`, and otherwise show only its size
+and hash. A vault can adjust the split in `.chronon/config.toml`:
+
+```toml
+[files]
+text_extensions = [".tex2"]     # treat as text
+binary_extensions = [".svg"]    # treat as binary (wins over text)
+```
+
 ## Validation
 
 ```bash
@@ -120,7 +147,7 @@ invoking it. This is an instruction, not an access-control boundary.
 | `init [DIR]` | Initialize a repository, optionally `--register NAME` |
 | `add FILE...` | Start tracking existing files |
 | `status [FILE]`, `list`, `ls [DIR]` | Show states and tracked files |
-| `read FILE`, `show FILE REV` | Read working or historical content (`--lines A:B`) |
+| `read FILE`, `show FILE REV` | Read working or historical content (`--lines A:B`, `-o FILE`) |
 | `write FILE` | Replace (or create) content, optionally committing |
 | `edit FILE` | Replace exact text spans in an existing file |
 | `commit FILE` | Commit one working copy |

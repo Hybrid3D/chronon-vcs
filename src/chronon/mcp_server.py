@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 from collections.abc import Callable
 from typing import Any
 
@@ -14,7 +16,7 @@ from chronon.api.operations import list_vaults as _list_vaults
 from chronon.api.operations import remove_vault as _remove_vault
 from chronon.api.operations import write_agent_instructions as _write_agent_instructions
 from chronon.core.docs import ADMIN_AGENT_RULE
-from chronon.core.errors import ChrononError
+from chronon.core.errors import ChrononError, InvalidArgument
 from chronon.core.text import json_safe
 
 mcp = FastMCP(
@@ -32,6 +34,8 @@ mcp = FastMCP(
         "old_text/new_text pairs instead of rewriting the whole content; for a "
         "large file, read only the lines you need with read_resource "
         "start_line/end_line. "
+        "A binary file (non-text extension such as .png or .pdf) is read with "
+        "format base64 and replaced whole with content_base64. "
         "Prefer one-shot writes with a meaningful message. "
         "On revision_conflict, re-read and reconcile; never retry blindly. Any "
         "result with an error field is a failed operation. Call "
@@ -40,6 +44,20 @@ mcp = FastMCP(
         "in an unfamiliar vault."
     ),
 )
+
+
+def _content(content: str | None, content_base64: str | None) -> str | bytes:
+    """Pick text or base64 input; exactly one must be given."""
+    if (content is None) == (content_base64 is None):
+        raise InvalidArgument(
+            "give exactly one of content (text) or content_base64 (bytes)"
+        )
+    if content_base64 is None:
+        return content or ""
+    try:
+        return base64.b64decode(content_base64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise InvalidArgument("content_base64 is not valid base64") from exc
 
 
 def _safe(action: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -134,20 +152,23 @@ def copy_resource(
 @mcp.tool()
 def create_resource(
     resource: str,
-    content: str,
+    content: str | None = None,
     message: str | None = None,
     author: str | None = None,
     vault: str | None = None,
+    content_base64: str | None = None,
 ) -> dict[str, Any]:
     """Create and track a NEW file; fails if the path already exists.
 
     Use this for the first write of a file. It needs no ``expected_revision``
     because there is nothing to read yet. Supplying ``message`` also creates the
     first immutable commit. To change an existing file, use ``write_resource``.
+    Give text as ``content``; a binary file (any non-text extension, e.g. .png,
+    .pdf) takes its bytes as ``content_base64`` instead.
     """
     return _safe(
         lambda: ChrononRepository(vault=vault).create(
-            resource, content, message, author
+            resource, _content(content, content_base64), message, author
         )
     )
 
@@ -155,11 +176,12 @@ def create_resource(
 @mcp.tool()
 def put_resource(
     resource: str,
-    content: str,
+    content: str | None = None,
     message: str | None = None,
     author: str | None = None,
     expected_revision: str | None = None,
     vault: str | None = None,
+    content_base64: str | None = None,
 ) -> dict[str, Any]:
     """DEPRECATED: use ``create_resource`` (new file) or ``write_resource`` (existing).
 
@@ -169,7 +191,11 @@ def put_resource(
     """
     return _safe(
         lambda: ChrononRepository(vault=vault).put(
-            resource, content, message, author, expected_revision
+            resource,
+            _content(content, content_base64),
+            message,
+            author,
+            expected_revision,
         )
     )
 
@@ -189,6 +215,10 @@ def read_resource(
     format only) to get just those lines; the result's ``lines`` reports the
     range and ``total_lines``. Its ``working_revision`` covers the whole file,
     so it can be passed to ``edit_resource`` as ``expected_revision``.
+
+    ``format`` is ``raw``, ``parsed`` (YAML/JSON) or ``base64``. A binary file
+    (``binary: true``) returns only ``size`` and ``content_hash`` in ``raw``
+    format; pass ``format="base64"`` to get its bytes.
     """
     return _safe(
         lambda: ChrononRepository(vault=vault).read(
@@ -205,7 +235,11 @@ def diff_resource(
     format: str = "auto",
     vault: str | None = None,
 ) -> dict[str, Any]:
-    """Compare two revisions; YAML and JSON use structural diff by default."""
+    """Compare two revisions; YAML and JSON use structural diff by default.
+
+    A binary file has no textual diff: the result has ``binary``, ``changed``
+    and the byte ``size`` of each side.
+    """
     return _safe(
         lambda: ChrononRepository(vault=vault).diff(resource, from_ref, to_ref, format)
     )
@@ -247,20 +281,26 @@ def commit_resource(
 @mcp.tool()
 def write_resource(
     resource: str,
-    content: str,
+    content: str | None = None,
     message: str | None = None,
     author: str | None = None,
     expected_revision: str | None = None,
     vault: str | None = None,
+    content_base64: str | None = None,
 ) -> dict[str, Any]:
     """Replace the content of an EXISTING tracked file (read it first).
 
     Pass the ``working_revision`` from ``read_resource`` as ``expected_revision``.
-    This cannot create a file: use ``create_resource`` for a new path.
+    This cannot create a file: use ``create_resource`` for a new path. Give text
+    as ``content``; a binary file takes its bytes as ``content_base64``.
     """
     return _safe(
         lambda: ChrononRepository(vault=vault).write(
-            resource, content, message, author, expected_revision
+            resource,
+            _content(content, content_base64),
+            message,
+            author,
+            expected_revision,
         )
     )
 

@@ -7,6 +7,8 @@ from typing import Any
 
 import yaml
 
+from .text import encode_working_text
+
 
 def format_key(key: Any) -> str:
     text = str(key)
@@ -120,3 +122,18 @@ def compare_content(
     if format in {"text", "both"} or (format == "auto" and not structured):
         result["text"] = text_diff(old, new, from_label, to_label)
     return result
+
+
+def binary_comparison(old: str, new: str) -> dict[str, Any]:
+    """Compare two binary versions: whether they differ and their sizes.
+
+    Binary content has no meaningful textual diff, so this reports only that
+    the bytes changed, never which bytes.
+    """
+    old_size = len(encode_working_text(old))
+    new_size = len(encode_working_text(new))
+    return {
+        "binary": True,
+        "changed": old != new,
+        "size": {"from": old_size, "to": new_size},
+    }

@@ -94,3 +94,8 @@ class RevisionConflict(ChrononError):
 class EditMismatch(ChrononError):
     code = "edit_mismatch"
     exit_code = 4
+
+
+class BinaryResource(ChrononError):
+    code = "binary_resource"
+    exit_code = 4

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import sys
 from contextvars import ContextVar
@@ -221,6 +222,15 @@ def _emit(value: Any, json_output: bool = False) -> None:
     elif "commit" in value and "resource" in value:
         commit = value["commit"]
         typer.echo(f"[{value['resource']} {commit['seq']}] {commit['message']}")
+    elif value.get("binary") is True and "changed" in value:
+        renamed = _echo_path_change(value)
+        size = value["size"]
+        if value["changed"]:
+            typer.echo(f"Binary files differ ({size['from']} -> {size['to']} bytes)")
+        elif not renamed:
+            typer.echo("No changes")
+    elif "output" in value and "size" in value:
+        typer.echo(f"Wrote {value['size']} bytes to {value['output']}")
     elif "changes" in value:
         renamed = _echo_path_change(value)
         for change in value["changes"]:
@@ -665,23 +675,71 @@ def _line_range(lines: str | None) -> tuple[int | None, int | None]:
         raise InvalidArgument("--lines must look like START:END", lines=lines) from exc
 
 
+OUTPUT_OPTION = typer.Option(
+    None,
+    "--output",
+    "-o",
+    help="Write the content's exact bytes to this file instead of printing it.",
+)
+
+
+def _read_action(
+    resource: str,
+    at: str,
+    parsed: bool,
+    lines: str | None,
+    output: Path | None,
+    json_output: bool,
+) -> Any:
+    """Shared body of `read` and `show`.
+
+    Text prints as before. A binary file's bytes go to ``--output`` or to a
+    redirected stdout; on a terminal only its size and hash are shown.
+    """
+    if output is not None and parsed:
+        raise InvalidArgument("--output writes raw bytes; drop --parsed")
+    repository = ChrononRepository(vault=_active_vault())
+    result = repository.read(
+        resource, at, "parsed" if parsed else "raw", *_line_range(lines)
+    )
+    if parsed:
+        return result
+    binary = bool(result.get("binary"))
+    if output is None and (json_output or (binary and sys.stdout.isatty())):
+        if binary and not json_output:
+            return (
+                f"{result['resource']}: binary file, {result['size']} bytes "
+                f"({result['content_hash']}); use --output FILE or redirect stdout\n"
+            )
+        return result
+    if output is None and not binary:
+        return result["content"]
+    if binary:
+        encoded = repository.read(resource, at, "base64")["content"]
+        data = base64.b64decode(encoded)
+    else:
+        data = encode_working_text(result["content"])
+    if output is None:
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+        return ""
+    output.write_bytes(data)
+    return {"resource": result["resource"], "output": str(output), "size": len(data)}
+
+
 @app.command("read")
 def read_command(
     resource: str,
     at: str = typer.Option("working", "--at"),
     parsed: bool = typer.Option(False, "--parsed"),
     lines: str | None = LINES_OPTION,
+    output: Path | None = OUTPUT_OPTION,
     json_output: bool = typer.Option(False, "--json"),
 ) -> None:
-    def action() -> Any:
-        result = ChrononRepository(vault=_active_vault()).read(
-            resource, at, "parsed" if parsed else "raw", *_line_range(lines)
-        )
-        if not parsed and not json_output:
-            return result["content"]
-        return result
-
-    _run(action, json_output)
+    _run(
+        lambda: _read_action(resource, at, parsed, lines, output, json_output),
+        json_output,
+    )
 
 
 def _list_directory(
@@ -724,23 +782,23 @@ def show_command(
     revision: str,
     parsed: bool = typer.Option(False, "--parsed"),
     lines: str | None = LINES_OPTION,
+    output: Path | None = OUTPUT_OPTION,
     json_output: bool = typer.Option(False, "--json"),
 ) -> None:
-    def action() -> Any:
-        result = ChrononRepository(vault=_active_vault()).read(
-            resource, revision, "parsed" if parsed else "raw", *_line_range(lines)
-        )
-        if not parsed and not json_output:
-            return result["content"]
-        return result
+    _run(
+        lambda: _read_action(resource, revision, parsed, lines, output, json_output),
+        json_output,
+    )
 
-    _run(action, json_output)
+
+def _read_stdin_bytes() -> bytes:
+    buffer = getattr(sys.stdin, "buffer", None)
+    raw = buffer.read() if buffer is not None else sys.stdin.read()
+    return raw if isinstance(raw, bytes) else encode_working_text(raw)
 
 
 def _read_stdin_text() -> str:
-    buffer = getattr(sys.stdin, "buffer", None)
-    raw = buffer.read() if buffer is not None else sys.stdin.read()
-    return raw.decode("utf-8", "surrogateescape") if isinstance(raw, bytes) else raw
+    return _read_stdin_bytes().decode("utf-8", "surrogateescape")
 
 
 @app.command()
@@ -766,10 +824,12 @@ def write(
         modes = int(scratch) + int(message is not None)
         if modes != 1:
             raise InvalidArgument("choose exactly one of --scratch or --message")
+        # File and stdin input stay bytes, so a binary resource can take them.
+        value: str | bytes
         if file is not None:
-            value = read_working_text(file)
+            value = file.read_bytes()
         elif stdin:
-            value = _read_stdin_text()
+            value = _read_stdin_bytes()
         else:
             value = content or ""
         return ChrononRepository(vault=_active_vault()).put(

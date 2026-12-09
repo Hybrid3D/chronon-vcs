@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import copy
 import getpass
 import json
@@ -13,8 +14,9 @@ from typing import Any
 
 import yaml
 
-from chronon.core.diff import compare_content
+from chronon.core.diff import binary_comparison, compare_content
 from chronon.core.errors import (
+    BinaryResource,
     EditMismatch,
     FileError,
     ForeignChange,
@@ -48,7 +50,12 @@ from chronon.core.store import (
     new_resource_id,
     now_iso,
 )
-from chronon.core.text import has_lone_surrogates, read_working_text
+from chronon.core.text import (
+    WORKING_TEXT_ERRORS,
+    encode_working_text,
+    has_lone_surrogates,
+    read_working_text,
+)
 from chronon.harness.base import parse_content, validate_content
 
 MISSING = object()
@@ -503,7 +510,38 @@ class ChrononRepository:
         except OSError as exc:
             raise FileError("working copy is not readable", resource=resource) from exc
 
+    def _reject_binary(self, resource: str, action: str) -> None:
+        """Fail a text-only operation on a resource that is versioned as binary."""
+        if self.store.is_binary(resource):
+            raise BinaryResource(
+                f"{action} needs a text file, and this resource is binary",
+                resource=resource,
+                hint="a binary file is read as base64 and replaced as a whole; it "
+                "has no line ranges, partial edits, value paths or schemas",
+            )
+
+    def _content_argument(self, resource: str, content: str | bytes) -> str:
+        """Turn write input into the internal string form.
+
+        Bytes are accepted for any resource and kept exactly. Text is refused for
+        a binary resource, where it is almost certainly not the intended bytes.
+        """
+        if isinstance(content, (bytes, bytearray)):
+            return bytes(content).decode("utf-8", WORKING_TEXT_ERRORS)
+        if not isinstance(content, str):
+            raise InvalidArgument("content must be text or bytes", resource=resource)
+        if self.store.is_binary(resource):
+            raise BinaryResource(
+                "a binary resource takes its content as bytes, not text",
+                resource=resource,
+                hint="supply the file's bytes: base64-encoded content (content_base64)"
+                " over MCP, or a file or stdin on the command line",
+            )
+        return content
+
     def _validate(self, resource: str, content: str) -> None:
+        if self.store.is_binary(resource):
+            return
         issues = validate_content(content, resource, self._schema(resource))
         if issues:
             raise ValidationFailed(
@@ -566,7 +604,7 @@ class ChrononRepository:
         resource = self._select(resource)
         relative = self.store.require_tracked(resource)
         result = resource_state(self.store, relative)
-        if result["state"] == "missing":
+        if result["state"] == "missing" or result["binary"]:
             result["diff"] = None
             result["validation_issues"] = []
             return result
@@ -1033,29 +1071,52 @@ class ChrononRepository:
         A line range needs ``raw`` format. The ``working_revision`` of a ranged
         read still identifies the whole working copy, so it is a valid
         ``expected_revision`` for a later write or edit.
+
+        ``base64`` format returns the exact bytes, base64-encoded. A binary
+        resource is read that way; a ``raw`` read of one returns its size and
+        hash with ``content`` set to null.
         """
         resource = self._select(resource)
         relative = self.store.require_tracked(resource)
-        if format not in {"raw", "parsed"}:
-            raise InvalidArgument("read format must be raw or parsed", format=format)
+        if format not in {"raw", "parsed", "base64"}:
+            raise InvalidArgument(
+                "read format must be raw, parsed or base64", format=format
+            )
         ranged = start_line is not None or end_line is not None
         if ranged and format != "raw":
             raise InvalidArgument("a line range needs raw format", format=format)
+        binary = self.store.is_binary(relative)
+        if binary and ranged:
+            self._reject_binary(relative, "a line range")
+        if binary and format == "parsed":
+            self._reject_binary(relative, "a parsed read")
         content, commit = self._content_at(relative, at)
         lines: dict[str, int] | None = None
         if ranged:
             content, lines = _line_window(content, start_line, end_line, relative)
-        value = content if format == "raw" else parse_content(content, relative)
-        result = {
+        result: dict[str, Any] = {
             "resource": relative,
             "revision": _commit_ref(str(at), commit),
-            "content": value,
         }
+        if format == "base64" or binary:
+            data = encode_working_text(content)
+            if format == "base64":
+                result["content"] = base64.b64encode(data).decode("ascii")
+                result["encoding"] = "base64"
+            else:
+                result["content"] = None
+                result["hint"] = "binary file: read it with format base64"
+            result["binary"] = binary
+            result["size"] = len(data)
+            result["content_hash"] = content_hash(data)
+        else:
+            value = content if format == "raw" else parse_content(content, relative)
+            result["content"] = value
+            if isinstance(value, str):
+                result["encoding"] = "utf-8"
+                result["lossy"] = has_lone_surrogates(value)
         if lines is not None:
             result["lines"] = lines
-        if isinstance(value, str):
-            result["encoding"] = "utf-8"
-            result["lossy"] = has_lone_surrogates(value)
         if commit is None:
             self._with_working_state(result, relative)
         return result
@@ -1080,17 +1141,24 @@ class ChrononRepository:
         else:
             old, from_commit = self._content_at(relative, from_ref)
         new, to_commit = self._content_at(relative, to_ref)
-        try:
-            comparison = compare_content(
-                old,
-                new,
-                relative,
-                format=format,
-                from_label=str(from_ref),
-                to_label=str(to_ref),
-            )
-        except ValueError as exc:
-            raise InvalidArgument(str(exc), value=format) from exc
+        if self.store.is_binary(relative):
+            if format not in {"auto", "structural", "text", "both"}:
+                raise InvalidArgument(
+                    "format must be auto, structural, text, or both", value=format
+                )
+            comparison = binary_comparison(old, new)
+        else:
+            try:
+                comparison = compare_content(
+                    old,
+                    new,
+                    relative,
+                    format=format,
+                    from_label=str(from_ref),
+                    to_label=str(to_ref),
+                )
+            except ValueError as exc:
+                raise InvalidArgument(str(exc), value=format) from exc
 
         path_log = self._path_log(relative)
         from_when = from_commit.timestamp if from_commit else None
@@ -1155,13 +1223,14 @@ class ChrononRepository:
     def write(
         self,
         resource: str | Path,
-        content: str,
+        content: str | bytes,
         message: str | None = None,
         author: str | None = None,
         expected_revision: str | None = None,
     ) -> dict[str, Any]:
         resource = self._select(resource)
         relative = self.store.require_tracked(resource)
+        content = self._content_argument(relative, content)
         with resource_operation_lock(self.store, relative):
             return self._write_current(
                 relative, content, message, author, expected_revision
@@ -1221,6 +1290,7 @@ class ChrononRepository:
         """
         resource = self._select(resource)
         relative = self.store.require_tracked(resource)
+        self._reject_binary(relative, "a partial edit")
         if expected_revision is None:
             raise PreconditionRequired(
                 "a partial edit needs the working revision it was based on",
@@ -1244,7 +1314,7 @@ class ChrononRepository:
     def put(
         self,
         resource: str | Path,
-        content: str,
+        content: str | bytes,
         message: str | None = None,
         author: str | None = None,
         expected_revision: str | None = None,
@@ -1252,6 +1322,7 @@ class ChrononRepository:
         """Create a tracked resource or update one that is already tracked."""
         resource = self._select(resource)
         relative = self.store.normalize_resource(resource)
+        content = self._content_argument(relative, content)
         with resource_operation_lock(self.store, relative):
             if self.store.is_tracked(relative):
                 result = self._write_current(
@@ -1267,13 +1338,14 @@ class ChrononRepository:
     def create(
         self,
         resource: str | Path,
-        content: str,
+        content: str | bytes,
         message: str | None = None,
         author: str | None = None,
     ) -> dict[str, Any]:
         """Create and track a new resource; fail if it already exists."""
         resource = self._select(resource)
         relative = self.store.normalize_resource(resource)
+        content = self._content_argument(relative, content)
         with resource_operation_lock(self.store, relative):
             if self.store.is_tracked(relative):
                 raise ResourceAlreadyTracked(
@@ -1531,6 +1603,7 @@ class ChrononRepository:
     ) -> dict[str, Any]:
         resource = self._select(resource)
         relative = self.store.require_tracked(resource)
+        self._reject_binary(relative, "a value path")
         with resource_operation_lock(self.store, relative):
             status = resource_state(self.store, relative)
             self._check_working_revision(relative, status, expected_revision)
@@ -1556,6 +1629,7 @@ class ChrononRepository:
     ) -> dict[str, Any]:
         resource = self._select(resource)
         relative = self.store.require_tracked(resource)
+        self._reject_binary(relative, "a value path")
         with resource_operation_lock(self.store, relative):
             status = resource_state(self.store, relative)
             self._check_working_revision(relative, status, expected_revision)
@@ -1578,6 +1652,7 @@ class ChrononRepository:
     ) -> dict[str, Any]:
         resource = self._select(resource)
         relative = self.store.require_tracked(resource)
+        self._reject_binary(relative, "a value path")
         since_time = parse_time_filter(since)
         until_time = parse_time_filter(until)
         events: list[dict[str, Any]] = []
@@ -1624,6 +1699,9 @@ class ChrononRepository:
     def validate(self, resource: str | Path) -> dict[str, Any]:
         resource = self._select(resource)
         relative = self.store.require_tracked(resource)
+        if self.store.is_binary(relative):
+            self._working_content(relative)  # still fail on a missing working copy
+            return {"resource": relative, "valid": True, "issues": [], "binary": True}
         content = self._working_content(relative)
         issues = validate_content(content, relative, self._schema(relative))
         return {
@@ -1637,6 +1715,7 @@ class ChrononRepository:
     ) -> dict[str, Any]:
         resource = self._select(resource)
         relative = self.store.require_tracked(resource)
+        self._reject_binary(relative, "a schema")
         if not isinstance(schema, dict):
             raise FileError("schema must be a JSON object", resource=relative)
         content = json.dumps(schema, ensure_ascii=False, indent=2) + "\n"

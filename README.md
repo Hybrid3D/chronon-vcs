@@ -89,6 +89,8 @@ for `--allow-scratch` and the MCP equivalent, `get_agent_instructions`.
   (`--if-match` / `expected_revision`) and fail if the file changed since.
 - **Outside edits are caught.** A change made in a normal editor shows up as
   `foreign` and is neither lost nor silently accepted.
+- **Text and binary.** Text formats get line ranges, partial edits and diffs;
+  other files (images, PDFs, ...) are versioned byte for byte without a diff.
 - **Structured diffs.** YAML and JSON diff by value, and `set` / `path-history`
   work on individual keys. Optional JSON Schema validation runs before each write.
 - **Time-based lookup.** Revisions can be `3`, `latest~2`, `2026-08-01`, or
