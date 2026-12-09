@@ -45,6 +45,7 @@ WRITE_COMMANDS = (
     "unset",
     "mv",
     "cp",
+    "rm",
     "rollback",
     "schema-register",
 )

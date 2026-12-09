@@ -73,7 +73,7 @@ Generic client configuration:
 Every tool accepts an optional `vault` name. Tools cover setup
 (`list_vaults`, `add_vault`, `get_agent_instructions`, ...), reading
 (`read_resource`, `status_resource`, `diff_resource`, `history_resource`, ...),
-writing (`create_resource` (new files), `write_resource` (existing files), `edit_resource` (partial edits), `set_value`, `commit_resource`, `move_resource`, ...),
+writing (`create_resource` (new files), `write_resource` (existing files), `edit_resource` (partial edits), `set_value`, `commit_resource`, `move_resource`, `delete_resource`, ...),
 and recovery (`rollback_resource`, `discard_changes`, `accept_foreign`,
 `validate_resource`). A result with an `error` field is a failed operation even
 if the MCP call itself succeeded.

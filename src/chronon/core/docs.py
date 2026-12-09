@@ -170,6 +170,9 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
         f'expected_revision="..."{mcp_vault})` |',
         f'| Copy to a new independent resource | `copy_resource(source="<src>", '
         f'destination="<dst>"{mcp_vault})` |',
+        "| Delete a tracked file + commit the deletion | "
+        f'`delete_resource(resource="<path>", message="...", '
+        f'expected_revision="..."{mcp_vault})` |',
     ]
     if allow_scratch:
         mcp_rows.append(
@@ -209,6 +212,11 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
         "| Restore an old revision + commit | "
         f'`rollback_resource(resource="<path>", at="<rev>", message="...", '
         f'expected_revision="..."{mcp_vault})` |',
+        "| Restore a deleted file + commit | "
+        f'`rollback_resource(resource="<path>", at="latest~1", message="..."'
+        f"{mcp_vault})` |",
+        "| Include deleted files in a listing | "
+        f'`list_directory(directory=".", include_deleted=True{mcp_vault})` |',
         "| Accept an external edit | after reading its revision, "
         f'`accept_foreign(resource="<path>", expected_revision="..."{mcp_vault})`; '
         "read again before the next write |",
@@ -226,6 +234,8 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
         "| Rename a tracked file + commit the rename | "
         f'`{command} mv <old> <new> --message "..."` |',
         f"| Copy a tracked file to a new path | `{command} cp <src> <dst>` |",
+        "| Delete a tracked file + commit the deletion | "
+        f'`{command} rm <path> --message "..." --if-match <working_revision>` |',
     ]
     if allow_scratch:
         cli_rows.append(
@@ -248,7 +258,7 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
         "| Commit an existing scratch edit | "
         f'`{command} commit <path> --message "..." --if-match <working_revision>` |',
         f"| Current state | `{command} status <path>` "
-        "(untracked / clean / dirty / foreign / missing) |",
+        "(untracked / clean / dirty / foreign / missing / deleted) |",
         "| Diff against a point in time | "
         f"`{command} diff <path> --from 2026-08-01 --to working` |",
         f"| Diff against N commits ago | `{command} diff <path> --from latest~3` |",
@@ -258,6 +268,9 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
         f"| Discard uncommitted edits (and a pending rename) | `{command} discard <path>` |",
         "| Restore an old revision (as a new commit) | "
         f'`{command} rollback <path> <rev> --message "..."` |',
+        "| Restore a deleted file (as a new commit) | "
+        f'`{command} rollback <path> latest~1 --message "..."` |',
+        f"| Include deleted files in a listing | `{command} ls --all` |",
         "| Accept an edit made outside Chronon | get `working_revision`, then "
         f"`{command} accept <path> --if-match <working_revision>`; "
         "read again before the next write |",
@@ -324,6 +337,13 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
   `renamed: old -> new` line. `copy_resource`/`chronon cp` makes a
   fresh resource (new id, history from revision 0) that records where it was
   copied from.
+- `delete_resource`/`chronon rm` removes the file and records the deletion as a
+  revision; the history stays, so it is never lost. Only a `clean` file can be
+  deleted — commit or discard pending changes first. A deleted file is hidden
+  from listings (`include_deleted`/`--all` shows it), reads of it fail with
+  `resource_deleted`, `rollback` at `latest~1` restores it, and
+  `create_resource` on the same path continues its history. Never delete a file
+  just by removing it on disk: that leaves it `missing` with nothing recorded.
 - Prefer one-shot writes with a commit message over separate save-then-commit;
   message cost is near zero for an agent, and it keeps history dense and useful.
 - Creating a NEW file is different from editing one: use `create_resource`

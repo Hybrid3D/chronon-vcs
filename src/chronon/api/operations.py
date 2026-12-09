@@ -26,6 +26,7 @@ from chronon.core.errors import (
     PathError,
     PreconditionRequired,
     ResourceAlreadyTracked,
+    ResourceDeleted,
     RevisionConflict,
     ValidationFailed,
 )
@@ -36,6 +37,7 @@ from chronon.core.path import unset_value as unset_document_value
 from chronon.core.revspec import parse_time_filter, resolve_revision
 from chronon.core.snapshot import (
     Commit,
+    create_deletion,
     create_snapshot,
     read_index,
     read_snapshot,
@@ -506,9 +508,50 @@ class ChrononRepository:
         try:
             return read_working_text(path)
         except FileNotFoundError as exc:
+            if self.store.is_tracked(resource):
+                self._reject_deleted(resource, resource_state(self.store, resource))
             raise FileError("working copy does not exist", resource=resource) from exc
         except OSError as exc:
             raise FileError("working copy is not readable", resource=resource) from exc
+
+    @staticmethod
+    def _reject_deleted(resource: str, status: dict[str, Any]) -> None:
+        """Fail an operation that needs content when the file is (being) deleted."""
+        if status["state"] == "deleted":
+            raise ResourceDeleted(
+                "resource is deleted",
+                resource=resource,
+                latest_seq=status["latest_seq"],
+                hint="read an earlier revision (at latest~1), restore it with "
+                "rollback, or recreate the path with create_resource",
+            )
+        if status.get("pending_delete"):
+            raise ResourceDeleted(
+                "resource has an uncommitted deletion",
+                resource=resource,
+                hint="commit the deletion, or discard it to restore the file",
+            )
+
+    def _is_deleted(self, resource: str) -> bool:
+        """Cheap check for a committed deletion, without hashing the working copy."""
+        if self.store.working_path(resource).is_file():
+            return False
+        commits = read_index(self.store, resource)
+        return bool(commits) and commits[-1].deleted
+
+    @staticmethod
+    def _empty_content(resource: str) -> str:
+        """Baseline that a file compares against when it does not exist."""
+        return (
+            "{}\n"
+            if Path(resource).suffix.lower() in {".yaml", ".yml", ".json"}
+            else ""
+        )
+
+    def _committed_content(self, resource: str, commit: Commit) -> str:
+        if commit.deleted:
+            return self._empty_content(resource)
+        return read_snapshot(self.store, resource, commit)
 
     def _reject_binary(self, resource: str, action: str) -> None:
         """Fail a text-only operation on a resource that is versioned as binary."""
@@ -604,13 +647,13 @@ class ChrononRepository:
         resource = self._select(resource)
         relative = self.store.require_tracked(resource)
         result = resource_state(self.store, relative)
-        if result["state"] == "missing" or result["binary"]:
+        if result["working_hash"] is None or result["binary"]:
             result["diff"] = None
             result["validation_issues"] = []
             return result
         commits = read_index(self.store, relative)
         if commits and result["state"] != "clean":
-            latest = read_snapshot(self.store, relative, commits[-1])
+            latest = self._committed_content(relative, commits[-1])
             working = self._working_content(relative)
             issues = validate_content(working, relative, self._schema(relative))
             result["validation_issues"] = [issue.as_dict() for issue in issues]
@@ -625,19 +668,29 @@ class ChrononRepository:
             result["validation_issues"] = []
         return result
 
-    def list_resources(self) -> dict[str, Any]:
+    def list_resources(self, include_deleted: bool = False) -> dict[str, Any]:
+        """Status of every tracked resource; committed deletions only on request."""
         resources = [
-            self.status(resource) for resource in self.store.tracked_resources()
+            status
+            for status in (
+                self.status(resource) for resource in self.store.tracked_resources()
+            )
+            if include_deleted or status["state"] != "deleted"
         ]
         return {"root": str(self.root), "resources": resources}
 
     def list_directory(
-        self, directory: str | Path = ".", include_status: bool = False
+        self,
+        directory: str | Path = ".",
+        include_status: bool = False,
+        include_deleted: bool = False,
     ) -> dict[str, Any]:
         """List the immediate tracked children of a repository directory.
 
         Directories are virtual entries: they are included when at least one tracked
         resource exists below them, even though Chronon itself tracks only files.
+        Resources whose deletion is committed are left out unless
+        ``include_deleted`` is set.
         """
         directory = self._select(directory)
         relative_directory = self.store.normalize_directory(directory)
@@ -651,6 +704,8 @@ class ChrononRepository:
                 continue
             remainder = resource_parts[len(directory_parts) :]
             if not remainder:
+                continue
+            if not include_deleted and self._is_deleted(resource):
                 continue
             name = remainder[0]
             entry_path = "/".join((*directory_parts, name))
@@ -717,6 +772,12 @@ class ChrononRepository:
             current = current.parent
 
     def _check_destination_free(self, destination: str) -> None:
+        if self.store.is_tracked(destination) and self._is_deleted(destination):
+            raise ResourceAlreadyTracked(
+                "destination holds the history of a deleted resource",
+                resource=destination,
+                hint="choose another path, or recreate this one with create_resource",
+            )
         if self.store.is_tracked(destination):
             raise ResourceAlreadyTracked(
                 "destination is already tracked by chronon", resource=destination
@@ -792,6 +853,7 @@ class ChrononRepository:
             )
         with self._lock_pair(origin, target):
             if not (self.store.root / origin).is_file():
+                self._reject_deleted(origin, resource_state(self.store, origin))
                 raise FileError("working copy does not exist", resource=origin)
             self._check_destination_free(target)
 
@@ -936,6 +998,7 @@ class ChrononRepository:
             origin_file = self.store.root / origin
             target_file = self.store.root / target
             if not origin_file.is_file():
+                self._reject_deleted(origin, resource_state(self.store, origin))
                 raise FileError("working copy does not exist", resource=origin)
             self._check_destination_free(target)
 
@@ -1023,13 +1086,17 @@ class ChrononRepository:
         status: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         status = status or resource_state(self.store, relative)
-        if status["state"] == "clean":
+        if status["state"] in {"clean", "deleted"}:
             raise NothingToCommit(
                 "nothing to commit",
                 resource=relative,
-                state="clean",
+                state=status["state"],
                 latest_seq=status["latest_seq"],
             )
+        if status["working_hash"] is None:
+            # The working file is gone, through delete --scratch or from outside
+            # Chronon: committing records the deletion, as `git commit -a` would.
+            return self._commit_deletion(relative, message, author)
         content = self._working_content(relative)
         self._validate(relative, content)
         commit = create_snapshot(
@@ -1044,6 +1111,123 @@ class ChrononRepository:
             },
             relative,
         )
+
+    def _commit_deletion(
+        self, relative: str, message: str, author: str | None
+    ) -> dict[str, Any]:
+        """Record the absent working file as a deletion revision."""
+        meta = self.store.resource_dir(relative)
+        index_path = meta / "index.jsonl"
+        state_path = meta / "state.json"
+        prior_index = _read_bytes(index_path)
+        prior_state = _read_bytes(state_path)
+        try:
+            commit = create_deletion(self.store, relative, message, _author(author))
+            update_state(self.store, relative, None, commit.seq)
+        except BaseException:
+            with suppress(OSError):
+                _restore_bytes(index_path, prior_index)
+                _restore_bytes(state_path, prior_state)
+            raise
+        return self._with_working_state(
+            {
+                "resource": relative,
+                "committed": True,
+                "deleted": True,
+                "commit": commit.as_dict(),
+            },
+            relative,
+        )
+
+    def delete(
+        self,
+        resource: str | Path,
+        message: str | None = None,
+        author: str | None = None,
+        expected_revision: str | None = None,
+    ) -> dict[str, Any]:
+        """Delete a tracked file, keeping its history, like ``git rm``.
+
+        With a ``message`` the working file is removed and the deletion is
+        committed as a revision in one step; both happen or neither does.
+        Without one the file is removed and the deletion is pending: the
+        resource is ``dirty`` with ``pending_delete`` until it is committed, and
+        ``discard`` restores the file.
+
+        Only a ``clean`` resource can be deleted, so everything deleted is in
+        history and a rollback can always bring it back. There is no force:
+        commit or discard uncommitted changes first. A file already removed
+        outside Chronon (``missing``) can also be deleted, which records it.
+        """
+        resource = self._select(resource)
+        relative = self.store.require_tracked(resource)
+        if message is not None and not message.strip():
+            raise InvalidArgument("commit message must not be empty", resource=relative)
+        with resource_operation_lock(self.store, relative):
+            status = resource_state(self.store, relative)
+            state = status["state"]
+            if state == "deleted" or status.get("pending_delete"):
+                self._reject_deleted(relative, status)
+            if state == "foreign":
+                raise ForeignChange(
+                    "working copy was modified outside chronon",
+                    resource=relative,
+                    hint="commit or discard the external change before deleting",
+                )
+            if state == "untracked" or (
+                state == "missing" and not status["latest_seq"]
+            ):
+                raise PreconditionRequired(
+                    "resource has no commits, so its deletion could not be undone",
+                    resource=relative,
+                    state=state,
+                    hint="commit it first; a deletion only removes committed content",
+                )
+            if state == "dirty":
+                raise PreconditionRequired(
+                    "resource has uncommitted changes",
+                    resource=relative,
+                    state=state,
+                    pending_rename=status.get("pending_rename"),
+                    hint="commit or discard them first; a deletion only removes "
+                    "committed content",
+                )
+            self._check_working_revision(relative, status, expected_revision)
+            return self._delete_locked(relative, message, author)
+
+    def _delete_locked(
+        self, relative: str, message: str | None, author: str | None
+    ) -> dict[str, Any]:
+        working = self.store.working_path(relative)
+        meta = self.store.resource_dir(relative)
+        state_path = meta / "state.json"
+        prior_state = _read_bytes(state_path)
+        backup: Path | None = None
+        if working.is_file():
+            backup = meta / f".deleting.{new_resource_id()}"
+            os.rename(working, backup)
+        try:
+            if message is not None:
+                result = self._commit_deletion(relative, message, author)
+            else:
+                update_state(
+                    self.store, relative, None, len(read_index(self.store, relative))
+                )
+                result = self._with_working_state(
+                    {"resource": relative, "committed": False, "deleted": True},
+                    relative,
+                )
+        except BaseException:
+            with suppress(OSError):
+                _restore_bytes(state_path, prior_state)
+                if backup is not None:
+                    os.rename(backup, working)
+            raise
+        if backup is not None:
+            backup.unlink(missing_ok=True)
+            with suppress(OSError):
+                self._prune_empty_parents(working.parent, self.store.root)
+        return result
 
     def _content_at(self, resource: str, ref: str | int) -> tuple[str, Commit | None]:
         commits = read_index(self.store, resource)
@@ -1132,15 +1316,12 @@ class ChrononRepository:
         relative = self.store.require_tracked(resource)
         commits = read_index(self.store, relative)
         if not commits and str(from_ref) == "latest":
-            old = (
-                "{}\n"
-                if Path(relative).suffix.lower() in {".yaml", ".yml", ".json"}
-                else ""
-            )
-            from_commit = None
+            old, from_commit, from_deleted = self._empty_content(relative), None, False
         else:
-            old, from_commit = self._content_at(relative, from_ref)
-        new, to_commit = self._content_at(relative, to_ref)
+            old, from_commit, from_deleted = self._diff_side(
+                relative, from_ref, commits
+            )
+        new, to_commit, to_deleted = self._diff_side(relative, to_ref, commits)
         if self.store.is_binary(relative):
             if format not in {"auto", "structural", "text", "both"}:
                 raise InvalidArgument(
@@ -1174,10 +1355,16 @@ class ChrononRepository:
             else self._path_at(path_log, to_when)
         )
 
+        from_side = _commit_ref(str(from_ref), from_commit)
+        to_side = _commit_ref(str(to_ref), to_commit)
+        if from_deleted:
+            from_side["deleted"] = True
+        if to_deleted:
+            to_side["deleted"] = True
         return {
             "resource": relative,
-            "from": _commit_ref(str(from_ref), from_commit),
-            "to": _commit_ref(str(to_ref), to_commit),
+            "from": from_side,
+            "to": to_side,
             "path_change": {
                 "from": from_path,
                 "to": to_path,
@@ -1185,6 +1372,24 @@ class ChrononRepository:
             },
             **comparison,
         }
+
+    def _diff_side(
+        self, relative: str, ref: str | int, commits: list[Commit]
+    ) -> tuple[str, Commit | None, bool]:
+        """Content for one side of a diff; a deleted file compares as empty."""
+        resolved = resolve_revision(ref, commits, relative)
+        if resolved.kind == "working":
+            if not self.store.working_path(relative).is_file():
+                return self._empty_content(relative), None, True
+            return self._working_content(relative), None, False
+        commit = resolved.commit
+        if commit is None:  # defensive: resolve_revision owns this invariant
+            raise FileError(
+                "resolved revision is missing its commit",
+                resource=relative,
+                ref=str(ref),
+            )
+        return self._committed_content(relative, commit), commit, commit.deleted
 
     def history(
         self,
@@ -1245,6 +1450,7 @@ class ChrononRepository:
         expected_revision: str | None,
     ) -> dict[str, Any]:
         status = resource_state(self.store, relative)
+        self._reject_deleted(relative, status)
         self._reject_foreign(relative, status)
         self._check_working_revision(relative, status, expected_revision)
         self._validate(relative, content)
@@ -1324,7 +1530,7 @@ class ChrononRepository:
         relative = self.store.normalize_resource(resource)
         content = self._content_argument(relative, content)
         with resource_operation_lock(self.store, relative):
-            if self.store.is_tracked(relative):
+            if self.store.is_tracked(relative) and not self._is_deleted(relative):
                 result = self._write_current(
                     relative, content, message, author, expected_revision
                 )
@@ -1342,12 +1548,17 @@ class ChrononRepository:
         message: str | None = None,
         author: str | None = None,
     ) -> dict[str, Any]:
-        """Create and track a new resource; fail if it already exists."""
+        """Create and track a new resource; fail if it already exists.
+
+        A path whose deletion is committed counts as free: the new content is
+        written there as the next revision of that path's history, the way a
+        file re-added at a deleted path continues ``git log -- <path>``.
+        """
         resource = self._select(resource)
         relative = self.store.normalize_resource(resource)
         content = self._content_argument(relative, content)
         with resource_operation_lock(self.store, relative):
-            if self.store.is_tracked(relative):
+            if self.store.is_tracked(relative) and not self._is_deleted(relative):
                 raise ResourceAlreadyTracked(
                     "resource already exists",
                     resource=relative,
@@ -1382,9 +1593,15 @@ class ChrononRepository:
             raise InvalidArgument("commit message must not be empty", resource=relative)
 
         self._validate(relative, content)
+        recreated = self.store.is_tracked(relative)
         atomic_write(working, content)
         try:
-            self.store.add(relative)
+            if recreated:
+                update_state(
+                    self.store, relative, content, len(read_index(self.store, relative))
+                )
+            else:
+                self.store.add(relative)
         except BaseException:
             # This path did not exist before creation, so removing only this newly
             # created file is safe if tracking metadata could not be initialized.
@@ -1398,6 +1615,8 @@ class ChrononRepository:
             "tracked": True,
             "committed": False,
         }
+        if recreated:
+            result["recreated"] = True
         if message is not None:
             result.update(self._commit_current(relative, message, author))
         return self._with_working_state(result, relative)
@@ -1433,6 +1652,8 @@ class ChrononRepository:
                 raise NothingToCommit(
                     "resource has no committed state to restore", resource=relative
                 )
+            if commits[-1].deleted:
+                return self._discard_to_deleted(relative, status, commits[-1])
             pending = status.get("pending_rename")
             if (pending or {}).get("from") != (peeked or {}).get("from"):
                 raise RevisionConflict(
@@ -1457,6 +1678,26 @@ class ChrononRepository:
             if pending:
                 result["restored_path"] = {"from": relative, "to": final}
             return self._with_working_state(result, final)
+
+    def _discard_to_deleted(
+        self, relative: str, status: dict[str, Any], latest: Commit
+    ) -> dict[str, Any]:
+        """Return a recreated file to its committed deletion by removing it."""
+        if status["state"] == "deleted":
+            raise NothingToCommit(
+                "nothing to discard; the deletion is committed",
+                resource=relative,
+                latest_seq=latest.seq,
+                hint="restore an earlier revision with rollback",
+            )
+        working = self.store.working_path(relative)
+        working.unlink(missing_ok=True)
+        update_state(self.store, relative, None, latest.seq)
+        with suppress(OSError):
+            self._prune_empty_parents(working.parent, self.store.root)
+        return self._with_working_state(
+            {"resource": relative, "discarded": True, "seq": latest.seq}, relative
+        )
 
     def accept_foreign(
         self,
@@ -1509,13 +1750,22 @@ class ChrononRepository:
                     "the external change",
                 )
             self._check_working_revision(relative, status, expected_revision)
+            commits = read_index(self.store, relative)
+            resolved = resolve_revision(at, commits, relative)
+            if resolved.commit is not None and resolved.commit.deleted:
+                raise InvalidArgument(
+                    "rollback target is a deletion revision",
+                    resource=relative,
+                    at=str(at),
+                    hint="pick the revision before it to restore the file, or use "
+                    "delete to remove it",
+                )
             target, target_commit = self._content_at(relative, at)
             current = (
                 None
-                if status["state"] == "missing"
+                if status["working_hash"] is None
                 else self._working_content(relative)
             )
-            commits = read_index(self.store, relative)
             if (
                 commits
                 and target_commit
@@ -1661,13 +1911,16 @@ class ChrononRepository:
             timestamp = datetime.fromisoformat(commit.timestamp)
             if until_time and timestamp > until_time:
                 continue
-            parsed = parse_content(
-                read_snapshot(self.store, relative, commit), relative
-            )
-            try:
-                current = get_value(parsed, path)
-            except PathError:
+            if commit.deleted:
                 current = MISSING
+            else:
+                parsed = parse_content(
+                    read_snapshot(self.store, relative, commit), relative
+                )
+                try:
+                    current = get_value(parsed, path)
+                except PathError:
+                    current = MISSING
             if (
                 previous is not MISSING
                 and current is not MISSING

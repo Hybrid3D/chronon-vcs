@@ -24,8 +24,9 @@ def read_state_file(store: Store, resource: str) -> dict[str, Any] | None:
 
 
 def update_state(
-    store: Store, resource: str, content: str, last_seq: int
+    store: Store, resource: str, content: str | None, last_seq: int
 ) -> dict[str, Any]:
+    """Record what Chronon last wrote; ``content=None`` records a deletion."""
     now = datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
     previous = read_state_file(store, resource) or {}
     previous_generation = previous.get("working_generation", 0)
@@ -37,7 +38,7 @@ def update_state(
         raise FileError("resource state is malformed", resource=resource)
     generation = previous_generation + 1
     value = {
-        "last_written_hash": content_hash(content),
+        "last_written_hash": None if content is None else content_hash(content),
         "last_written_at": now,
         "last_seq": last_seq,
         "working_generation": generation,
@@ -54,7 +55,18 @@ def working_revision(generation: int, working_hash: str) -> str:
     return f"w{generation}:{working_hash}"
 
 
+DELETED_HASH = "deleted"
+
+
 def resource_state(store: Store, resource: str) -> dict[str, Any]:
+    """Classify the working copy against the latest commit.
+
+    A missing working file is ``deleted`` when the latest commit records the
+    deletion, ``dirty`` with ``pending_delete`` when Chronon removed it but the
+    deletion is not committed yet, and ``missing`` when it vanished outside
+    Chronon. The first two get a ``working_revision`` so a later commit,
+    discard or recreation can still compare-and-swap against them.
+    """
     resource = store.require_tracked(resource)
     resource_id = store.ensure_resource_id(resource)
     working = store.working_path(resource)
@@ -69,14 +81,32 @@ def resource_state(store: Store, resource: str) -> dict[str, Any]:
         raise FileError("resource state is malformed", resource=resource)
     latest_hash = commits[-1].content_hash if commits else None
     if not working.is_file():
+        latest_deleted = bool(commits) and commits[-1].deleted
+        pending_delete = (
+            bool(commits)
+            and not latest_deleted
+            and state_file is not None
+            and "last_written_hash" in state_file
+            and state_file["last_written_hash"] is None
+        )
+        if latest_deleted:
+            state = "deleted"
+        elif pending_delete:
+            state = "dirty"
+        else:
+            state = "missing"
+        revision = (
+            working_revision(generation, DELETED_HASH) if state != "missing" else None
+        )
         return {
             "resource": resource,
             "id": resource_id,
             "binary": store.is_binary(resource),
-            "state": "missing",
+            "state": state,
+            "pending_delete": pending_delete,
             "working_hash": None,
             "working_generation": generation,
-            "working_revision": None,
+            "working_revision": revision,
             "latest_hash": latest_hash,
             "latest_seq": commits[-1].seq if commits else None,
             "history_count": len(commits),
@@ -116,4 +146,5 @@ def resource_state(store: Store, resource: str) -> dict[str, Any]:
         "latest_commit_at": commits[-1].timestamp if commits else None,
         "mtime": working.stat().st_mtime,
         "pending_rename": pending_rename,
+        "pending_delete": False,
     }

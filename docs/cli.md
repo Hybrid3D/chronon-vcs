@@ -58,12 +58,32 @@ message.
 |---|---|
 | `untracked` | Tracked by Chronon but no commits yet |
 | `clean` | Matches the latest commit |
-| `dirty` | Changed through Chronon, not committed |
+| `dirty` | Changed through Chronon, not committed (`pending_delete` after `rm --scratch`) |
 | `foreign` | Changed outside Chronon (e.g. an editor) |
-| `missing` | Working file deleted |
+| `missing` | Working file removed outside Chronon; nothing recorded yet |
+| `deleted` | Deletion committed; history kept, hidden from `ls`/`list` without `--all` |
 
 For a `foreign` change, either `commit` it as-is, `accept` it as a dirty
 baseline to keep editing, or `discard --force` it to restore the last commit.
+
+## Deleting files
+
+```bash
+chronon rm config/old.yml -m "retire legacy config" --if-match '<rev>'
+chronon rm config/old.yml --scratch          # pending until `commit`; `discard` undoes it
+chronon ls --all                             # include deleted files
+chronon log config/old.yml                   # the deletion is a revision: "(deleted)"
+chronon rollback config/old.yml latest~1 -m "bring it back"
+```
+
+`rm` works like `git rm`: the file is removed and the deletion is committed as
+a revision of that file's history, which is kept. Unlike git there is no
+`--force`: only a `clean` file can be deleted, so commit or discard pending
+changes first, and everything deleted can be restored. Reading a deleted file
+fails with `resource_deleted`; read an earlier revision instead. Writing the
+same path again (`write`, MCP `create_resource`) continues its history. A path
+holding a deleted file cannot be the destination of `mv` or `cp`. Committing a
+file that was removed outside Chronon (`missing`) records its deletion.
 
 ## History and recovery
 
@@ -97,7 +117,7 @@ chronon diff img/logo.png --from 1 --to 2         # Binary files differ (A -> B 
 Files are text or binary by extension. Documents, data and source formats
 (`.md`, `.yaml`, `.json`, `.csv`, `.py`, `.svg`, ...) and files with no
 extension are text; any other extension is binary. Binary files are versioned
-byte for byte like text, with history, rollback and rename, but have no
+byte for byte like text, with history, rollback, rename and delete, but have no
 text diff (only whether they changed and their sizes), no `--lines`, `edit`,
 `set`/`unset` or schema, and are replaced only as a whole (`write --file` or
 `--stdin`, not `--content`). `read`/`show` print a binary file's bytes when
@@ -146,7 +166,7 @@ invoking it. This is an instruction, not an access-control boundary.
 |---|---|
 | `init [DIR]` | Initialize a repository, optionally `--register NAME` |
 | `add FILE...` | Start tracking existing files |
-| `status [FILE]`, `list`, `ls [DIR]` | Show states and tracked files |
+| `status [FILE]`, `list`, `ls [DIR]` | Show states and tracked files (`--all` adds deleted ones) |
 | `read FILE`, `show FILE REV` | Read working or historical content (`--lines A:B`, `-o FILE`) |
 | `write FILE` | Replace (or create) content, optionally committing |
 | `edit FILE` | Replace exact text spans in an existing file |
@@ -154,6 +174,7 @@ invoking it. This is an instruction, not an access-control boundary.
 | `set` / `unset FILE` | Change a YAML/JSON path |
 | `diff`, `log`, `path-history` | Inspect history |
 | `mv`, `cp` | Rename or copy a resource |
+| `rm FILE` | Delete a file and record the deletion |
 | `rollback FILE REV` | Restore a revision as a new commit |
 | `discard`, `accept` | Resolve uncommitted or foreign changes |
 | `schema-register`, `validate` | JSON Schema validation |
@@ -164,5 +185,5 @@ invoking it. This is an instruction, not an access-control boundary.
 
 Exit codes: `1` failed check, `3` lookup failure, `4` invalid arguments,
 `5` nothing to commit, `6` protected foreign change, `7` missing/stale
-precondition, `8` no state at the requested revision. JSON errors include a
+precondition, `8` no state at the requested revision (including a deleted file). JSON errors include a
 stable `error` code.

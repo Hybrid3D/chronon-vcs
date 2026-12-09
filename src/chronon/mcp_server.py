@@ -36,6 +36,8 @@ mcp = FastMCP(
         "start_line/end_line. "
         "A binary file (non-text extension such as .png or .pdf) is read with "
         "format base64 and replaced whole with content_base64. "
+        "To delete a file use delete_resource with a message, never a direct "
+        "filesystem removal; history is kept and rollback_resource restores it. "
         "Prefer one-shot writes with a meaningful message. "
         "On revision_conflict, re-read and reconcile; never retry blindly. Any "
         "result with an error field is a failed operation. Call "
@@ -150,6 +152,31 @@ def copy_resource(
 
 
 @mcp.tool()
+def delete_resource(
+    resource: str,
+    message: str | None = None,
+    author: str | None = None,
+    expected_revision: str | None = None,
+    vault: str | None = None,
+) -> dict[str, Any]:
+    """Delete a tracked file and record the deletion, keeping its history.
+
+    With a ``message`` the file is removed and the deletion is committed as a
+    revision in one step. Without one the deletion is pending (``dirty`` with
+    ``pending_delete``) until ``commit_resource``; ``discard_changes`` restores
+    the file. Only a ``clean`` file can be deleted: commit or discard pending
+    changes first. Restore a deleted file with ``rollback_resource`` at
+    ``latest~1``; ``create_resource`` on the same path continues its history.
+    Pass ``working_revision`` as ``expected_revision``.
+    """
+    return _safe(
+        lambda: ChrononRepository(vault=vault).delete(
+            resource, message, author, expected_revision
+        )
+    )
+
+
+@mcp.tool()
 def create_resource(
     resource: str,
     content: str | None = None,
@@ -163,8 +190,10 @@ def create_resource(
     Use this for the first write of a file. It needs no ``expected_revision``
     because there is nothing to read yet. Supplying ``message`` also creates the
     first immutable commit. To change an existing file, use ``write_resource``.
-    Give text as ``content``; a binary file (any non-text extension, e.g. .png,
-    .pdf) takes its bytes as ``content_base64`` instead.
+    On a path whose file was deleted, the new content continues that path's
+    history (the result has ``recreated``). Give text as ``content``; a binary
+    file (any non-text extension, e.g. .png, .pdf) takes its bytes as
+    ``content_base64`` instead.
     """
     return _safe(
         lambda: ChrononRepository(vault=vault).create(
@@ -392,27 +421,41 @@ def status_resource(
     resource: str,
     vault: str | None = None,
 ) -> dict[str, Any]:
-    """Report untracked, clean, dirty, or foreign working-copy state."""
+    """Report the working-copy state.
+
+    One of untracked, clean, dirty (``pending_delete`` when an uncommitted
+    deletion), foreign, missing (removed outside Chronon), or deleted.
+    """
     return _safe(lambda: ChrononRepository(vault=vault).status(resource))
 
 
 @mcp.tool()
 def list_resources(
+    include_deleted: bool = False,
     vault: str | None = None,
 ) -> dict[str, Any]:
-    """List all tracked resources and their states."""
-    return _safe(lambda: ChrononRepository(vault=vault).list_resources())
+    """List all tracked resources and their states.
+
+    Resources whose deletion is committed appear only with ``include_deleted``.
+    """
+    return _safe(lambda: ChrononRepository(vault=vault).list_resources(include_deleted))
 
 
 @mcp.tool()
 def list_directory(
     directory: str = ".",
     include_status: bool = False,
+    include_deleted: bool = False,
     vault: str | None = None,
 ) -> dict[str, Any]:
-    """List immediate tracked children below one repository directory."""
+    """List immediate tracked children below one repository directory.
+
+    Files whose deletion is committed appear only with ``include_deleted``.
+    """
     return _safe(
-        lambda: ChrononRepository(vault=vault).list_directory(directory, include_status)
+        lambda: ChrononRepository(vault=vault).list_directory(
+            directory, include_status, include_deleted
+        )
     )
 
 
@@ -456,7 +499,11 @@ def discard_changes(
     expected_revision: str | None = None,
     vault: str | None = None,
 ) -> dict[str, Any]:
-    """Restore the latest committed content; foreign changes require force."""
+    """Restore the latest committed content; foreign changes require force.
+
+    Also undoes an uncommitted deletion. When the latest commit is a deletion,
+    a file recreated at the path is removed again.
+    """
     return _safe(
         lambda: ChrononRepository(vault=vault).discard(
             resource, force, expected_revision

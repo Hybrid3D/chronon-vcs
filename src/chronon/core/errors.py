@@ -96,6 +96,11 @@ class EditMismatch(ChrononError):
     exit_code = 4
 
 
+class ResourceDeleted(ChrononError):
+    code = "resource_deleted"
+    exit_code = 8
+
+
 class BinaryResource(ChrononError):
     code = "binary_resource"
     exit_code = 4

@@ -252,8 +252,10 @@ def _emit(value: Any, json_output: bool = False) -> None:
             typer.echo("No changes")
     elif "commits" in value:
         for commit in value["commits"]:
+            marker = "  (deleted)" if commit.get("deleted") else ""
             typer.echo(
-                f"commit {commit['seq']}  {commit['timestamp']}  {commit['author']}"
+                f"commit {commit['seq']}  {commit['timestamp']}  "
+                f"{commit['author']}{marker}"
             )
             typer.echo(f"    {commit['message']}")
         if not value["commits"]:
@@ -299,6 +301,11 @@ def _emit(value: Any, json_output: bool = False) -> None:
                 )
             else:
                 typer.echo(f"{entry['name']}{suffix}")
+    elif value.get("deleted") is True and "resource" in value:
+        typer.echo(
+            f"Deleted {value['resource']} (uncommitted): commit to record the "
+            "deletion, or discard to restore it"
+        )
     elif "state" in value and "resource" in value:
         count = value.get("history_count", 0)
         latest = value.get("latest_commit_at") or "-"
@@ -577,6 +584,34 @@ def copy_command(
 app.command("copy", hidden=True)(copy_command)
 
 
+@app.command("rm")
+def remove_command(
+    resource: str,
+    scratch: bool = typer.Option(
+        False, "--scratch", help="Delete without creating a commit."
+    ),
+    message: str | None = typer.Option(None, "--message", "-m"),
+    author: str | None = typer.Option(None, "--author"),
+    expected_revision: str | None = typer.Option(None, "--if-match"),
+    json_output: bool = typer.Option(False, "--json"),
+) -> None:
+    """Delete a tracked file and record the deletion, keeping its history.
+
+    Only a clean file can be deleted, so it can always be restored with
+    'chronon rollback <path> latest~1'. Recreating the path continues its
+    history.
+    """
+
+    def action() -> dict[str, Any]:
+        if int(scratch) + int(message is not None) != 1:
+            raise InvalidArgument("choose exactly one of --scratch or --message")
+        return ChrononRepository(vault=_active_vault()).delete(
+            resource, message, author, expected_revision
+        )
+
+    _run(action, json_output)
+
+
 @app.command("diff")
 def diff_command(
     resource: str,
@@ -649,11 +684,22 @@ def status(
     )
 
 
+ALL_OPTION = typer.Option(
+    False, "--all", "-a", help="Also show resources whose deletion is committed."
+)
+
+
 @app.command("list")
 def list_command(
+    include_deleted: bool = ALL_OPTION,
     json_output: bool = typer.Option(False, "--json"),
 ) -> None:
-    _run(lambda: ChrononRepository(vault=_active_vault()).list_resources(), json_output)
+    _run(
+        lambda: ChrononRepository(vault=_active_vault()).list_resources(
+            include_deleted
+        ),
+        json_output,
+    )
 
 
 LINES_OPTION = typer.Option(
@@ -745,11 +791,12 @@ def read_command(
 def _list_directory(
     directory: str,
     long_output: bool,
+    include_deleted: bool,
     json_output: bool,
 ) -> None:
     _run(
         lambda: ChrononRepository(vault=_active_vault()).list_directory(
-            directory, long_output
+            directory, long_output, include_deleted
         ),
         json_output,
     )
@@ -770,10 +817,11 @@ LONG_OUTPUT_OPTION = typer.Option(
 def ls_command(
     directory: str = typer.Argument(".", help="Directory to list."),
     long_output: bool = LONG_OUTPUT_OPTION,
+    include_deleted: bool = ALL_OPTION,
     json_output: bool = typer.Option(False, "--json"),
 ) -> None:
     """List immediate entries that contain Chronon-managed files."""
-    _list_directory(directory, long_output, json_output)
+    _list_directory(directory, long_output, include_deleted, json_output)
 
 
 @app.command("show")
