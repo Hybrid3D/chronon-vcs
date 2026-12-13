@@ -115,4 +115,4 @@ across processes, but there is no multi-file transaction.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/Hybrid3D/chronon-vcs/blob/main/LICENSE)

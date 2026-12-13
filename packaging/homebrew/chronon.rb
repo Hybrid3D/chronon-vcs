@@ -8,7 +8,7 @@ class Chronon < Formula
 
   desc "Local, document-oriented immutable history indexed by time"
   homepage "https://github.com/Hybrid3D/chronon-vcs"
-  # Placeholder until the first PyPI release. Replace both lines with the hashed
+  # Placeholder until the tap is created. Replace both lines with the hashed
   # "Source" URL and checksum from https://pypi.org/project/chronon-vcs/#files;
   # `brew style` flags this URL form until that is done.
   url "https://files.pythonhosted.org/packages/source/c/chronon-vcs/chronon_vcs-0.2.1.tar.gz"

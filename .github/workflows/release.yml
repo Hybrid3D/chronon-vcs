@@ -1,8 +1,10 @@
 name: Release
 
-# Tagging is the entire release trigger: `git tag v0.2.4 && git push release v0.2.4`
-# builds the distributions, attaches them to a GitHub Release (which is what
-# makes `pipx install git+...@v0.2.4` reproducible), and publishes to PyPI.
+# Tagging is the entire release trigger: `git tag -a v0.2.11 -m v0.2.11 &&
+# git push release v0.2.11` runs the full CI suite on the tagged commit, builds
+# the distributions, publishes them to PyPI, and then attaches them to a GitHub
+# Release (which is what makes `pipx install git+...@v0.2.11` reproducible).
+# Nothing is published unless every CI job and the build pass.
 on:
   push:
     tags: ["v*"]
@@ -12,12 +14,16 @@ permissions:
   contents: read
 
 jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: Build distributions
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -52,31 +58,32 @@ jobs:
           /tmp/verify/bin/chronon --help
           /tmp/verify/bin/python -c "import chronon.mcp_server"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: distributions
           path: dist/
 
   github-release:
     name: Attach distributions to the GitHub Release
-    needs: build
+    # After PyPI, so a failed upload never leaves a Release without a package.
+    needs: pypi
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: distributions
           path: dist/
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.3.3
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           files: dist/*
           generate_release_notes: true
 
   pypi:
     name: Publish to PyPI
-    needs: build
+    needs: [ci, build]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     # Trusted publishing: configure this environment and the publisher at
@@ -88,8 +95,8 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: distributions
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

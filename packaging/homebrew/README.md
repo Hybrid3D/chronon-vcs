@@ -5,13 +5,14 @@
 resolve). `chronon.rb` here is the source of truth; the tap holds a copy at
 `Formula/chronon.rb`.
 
-## Blocked until the PyPI release
+## Status
 
-The formula builds a virtualenv from the PyPI sdist and needs a `resource`
-stanza for every transitive dependency. Both the sdist checksum and the
-generated resource block come from a published release, so the tap cannot be
-finished before `chronon-vcs` exists on PyPI. Everything below assumes the
-`Release` workflow has published the version being packaged.
+The tap has not been created yet: `chronon.rb` still carries a placeholder URL
+and checksum. The formula builds a virtualenv from the PyPI sdist and needs a
+`resource` stanza for every transitive dependency, so both come from a published
+release. `chronon-vcs` is on PyPI, so the procedure below can be run for the
+latest release at any time. Until then, install with `pipx` or `uv tool`
+(see `docs/installation.md`).
 
 ## Per-release procedure
 
@@ -27,7 +28,7 @@ finished before `chronon-vcs` exists on PyPI. Everything below assumes the
    the placeholder uses:
 
    ```bash
-   version=0.2.1
+   version=0.2.10   # the release being packaged
    python3 - "$version" <<'PY'
    import json
    import sys

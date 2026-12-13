@@ -4,7 +4,20 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # One PR for all action bumps instead of one per action.
+    groups:
+      github-actions:
+        patterns: ["*"]
+
   - package-ecosystem: pip
     directory: /
     schedule:
       interval: weekly
+    groups:
+      pip-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # The MCP SDK v2 line is a rewrite; migrate in a dedicated change
+      # (see DEPLOYMENT_NOTES.md) instead of widening the bound here.
+      - dependency-name: mcp
+        update-types: [version-update:semver-major]

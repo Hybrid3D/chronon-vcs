@@ -13,22 +13,22 @@ silently guessed during preparation. It is not an end-user guide.
   authorization, request limits, and a separate threat model.
 - Require Python 3.11+ and test every currently declared minor version in CI.
 - Use isolated per-user CLI installers (`uv tool install` / `pipx install`) as
-  the primary user path, installed from a pinned Git tag until PyPI publication;
-  keep editable pip installs for contributors.
-- Make tagging the whole release trigger. `.github/workflows/release.yml` builds
-  the distributions, checks the tag against `__version__`, smoke-tests the wheel,
-  attaches the artifacts to the GitHub Release, and publishes to PyPI through
-  trusted publishing (no stored API token).
+  the primary user path, from PyPI or a pinned Git tag; keep editable pip
+  installs for contributors.
+- Make tagging the whole release trigger. `.github/workflows/release.yml` runs
+  the full CI workflow on the tagged commit, builds the distributions, checks the
+  tag against `__version__`, smoke-tests the wheel, publishes to PyPI through
+  trusted publishing (no stored API token), and only then attaches the artifacts
+  to the GitHub Release. A failing CI job on any OS blocks publication.
 - Use English for the primary public `README.md` so one set of Windows/Linux/WSL/
   macOS instructions serves the broadest GitHub audience. Add a linked
   `README.ko.md` later if Korean localization is wanted; avoid maintaining two
   divergent primary guides before the commands stabilize.
 - Keep optimistic concurrency tokens (`working_revision`) in both CLI and MCP,
   and use native inter-process file locks underneath them.
-- Do not publish, create a remote, tag, or change version `0.2.1` in this worktree.
-- Assume the public repository is `Hybrid3D/chronon-vcs`. That name is currently
-  written into `pyproject.toml` and `README.md`; change both places together if
-  a different owner/name is chosen.
+- The public repository is `Hybrid3D/chronon-vcs` (remote `release`) and the
+  PyPI project is `chronon-vcs`. Day-to-day work goes to `Hybrid3D/chronon-dev`
+  (remote `dev`).
 
 ## Code review findings addressed
 
@@ -56,59 +56,63 @@ silently guessed during preparation. It is not an end-user guide.
   smoke tests; the former Typer minimum crashed while rendering `--help`, and the
   former MCP minimum could not register the annotated tools.
 
-## Decisions to make before the first public release
+## Open design items
 
-1. **Repository URL and package ownership.** `[project.urls]` now points at
-   `https://github.com/Hybrid3D/chronon-vcs`. Confirm that this is the final
-   GitHub organization/repository, and that PyPI ownership of `chronon-vcs`
-   matches, before the first tag is pushed.
-2. **Local-only versus portable history.** `.chronon/` is currently added to
+1. **Local-only versus portable history.** `.chronon/` is currently added to
    `.gitignore`. This is coherent for private local history, but users need a
    documented backup/sync story if history is expected to survive machines.
-   Recommended default: remain local for the alpha release and add an explicit
-   export/import command before encouraging synchronization.
-3. **Untrack semantics.** There is intentionally no command that deletes a
-   resource's history. Recommended design: `chronon archive` should move metadata
-   into a recoverable archive; a separate `purge --force` may permanently delete
-   it. Do not ship a deceptively harmless `remove` command first.
-4. **Schema lifecycle.** Registration exists, but list/replace/removal policy is
+   Recommended: stay local and add an explicit export/import command before
+   encouraging synchronization.
+2. **Purging history.** `chronon rm` deletes a file by recording the deletion as
+   a revision; the history stays and `rollback` restores it. There is
+   intentionally no command that erases a resource's history. If one is added,
+   make it a separate, explicit `purge --force`.
+3. **Schema lifecycle.** Registration exists, but list/replace/removal policy is
    minimal. Add `schema-show`, `schema-list`, and a guarded `schema-remove` after
    deciding whether historical commits retain the schema version used at commit
    time.
-5. **MCP SDK v2 migration.** The project deliberately remains on `mcp>=1.21.1,<2`.
-   The official v2 line is a major rewrite. Migrate in a dedicated change with
-   protocol-level client tests rather than widening the dependency bound during
-   release preparation.
-6. **Recovery and integrity tooling.** Add a read-only `chronon verify` command
+4. **MCP SDK v2 migration.** The project deliberately remains on `mcp>=1.21.1,<2`
+   (Dependabot ignores the major bump). The official v2 line is a major rewrite.
+   Migrate in a dedicated change with protocol-level client tests rather than
+   widening the dependency bound during release preparation.
+5. **Recovery and integrity tooling.** Add a read-only `chronon verify` command
    that checks every index, snapshot hash, descriptor, and schema and produces a
-   machine-readable report. Current reads verify snapshot hashes on access and
-   list operations no longer hide corrupt descriptors, but there is no one-shot
+   machine-readable report. Reads verify snapshot hashes on access and list
+   operations do not hide corrupt descriptors, but there is no one-shot
    full-vault audit.
-7. **Crash transactions.** Atomic file replacement and locking prevent common
+6. **Crash transactions.** Atomic file replacement and locking prevent common
    corruption, but multi-file operations (`mv`, snapshot + index + state) do not
    have a journal. Add recovery tests with injected failures before claiming
    database-like durability.
-8. **Binary and very large files.** Chronon assumes UTF-8 text and stores full
-   snapshots. Non-UTF-8 bytes are tolerated and round-trip losslessly
-   (surrogateescape), but there is no binary-asset mode: no object
-   deduplication, size limits, streaming, or "binary files differ" diffs. Keep
-   that limit prominent until those are designed.
-9. **Security policy.** Before public release, add a real security contact and
-   supported-version policy. Chronon stores plaintext snapshots and should never
-   imply encryption or secret management.
+7. **Large binary files.** Files are classified as text or binary by extension,
+   and binary files are versioned byte for byte. Every revision is still a full
+   snapshot: there is no deduplication, size limit, or streaming. Keep that
+   limit prominent until those are designed.
 
-## Release checklist
+## Repository setup (one time)
 
-- [ ] Confirm the GitHub owner/repository written into the project URLs.
-- [ ] Confirm the PyPI name `chronon-vcs` is available and owned by the publisher.
-- [ ] Register the PyPI trusted publisher for this repository and create the
-      `pypi` GitHub environment used by `.github/workflows/release.yml`.
-- [ ] Set the intended release version once in `src/chronon/__init__.py`, then
-      tag `v<version>`; the release workflow rejects a mismatch.
-- [ ] Run all GitHub Actions jobs, especially native Windows locking tests.
-- [ ] Run `python -m build` and `python -m twine check dist/*` from a clean clone.
-- [ ] Run `python -m pip_audit . --skip-editable` and review dependency licenses.
-- [ ] Install the wheel into a fresh environment and exercise CLI plus MCP tool listing.
-- [ ] Review wheel/sdist contents.
-- [x] Add `SECURITY.md` with a GitHub private vulnerability-reporting route.
-- [ ] Create signed/tagged release notes; do not publish from an unreviewed worktree.
+- [x] Project URLs point at `Hybrid3D/chronon-vcs`; PyPI `chronon-vcs` is owned
+      by the publisher.
+- [x] PyPI trusted publisher registered; `pypi` GitHub environment exists.
+- [x] `SECURITY.md` with a GitHub private vulnerability-reporting route.
+- [ ] Protect release tags: the `protect-release-tags` ruleset must target
+      **tags** matching `refs/tags/v*` (block deletion and update). It currently
+      targets branches, so tags can be moved or deleted.
+- [ ] Restrict the `pypi` environment to `v*` tags (deployment tag policy),
+      optionally with a required reviewer.
+- [ ] Enable Dependabot security updates.
+
+## Per-release checklist
+
+1. Locally: `python -m pytest`, `python -m ruff check .`,
+   `python -m ruff format --check .`, `python -m pip_audit . --skip-editable`.
+2. Bump `__version__` in `src/chronon/__init__.py` and the pinned install
+   commands in `docs/installation.md`; commit.
+3. Push that commit to `dev` and wait for CI to pass on every OS (native
+   Windows locking and line-ending behavior differ from macOS).
+4. `python -m build && python -m twine check dist/*`, install the wheel into a
+   fresh environment, and exercise the CLI plus MCP tool listing.
+5. `git tag -a v<version> -m v<version>`, push the commit to `release main`, then
+   push the tag. The workflow re-runs CI and rejects a tag/version mismatch.
+6. After PyPI publishes, update the Homebrew formula if the tap is in use
+   (see `packaging/homebrew/README.md`).
