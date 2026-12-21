@@ -95,12 +95,10 @@ silently guessed during preparation. It is not an end-user guide.
       by the publisher.
 - [x] PyPI trusted publisher registered; `pypi` GitHub environment exists.
 - [x] `SECURITY.md` with a GitHub private vulnerability-reporting route.
-- [ ] Protect release tags: the `protect-release-tags` ruleset must target
-      **tags** matching `refs/tags/v*` (block deletion and update). It currently
-      targets branches, so tags can be moved or deleted.
-- [ ] Restrict the `pypi` environment to `v*` tags (deployment tag policy),
-      optionally with a required reviewer.
-- [ ] Enable Dependabot security updates.
+- [x] Release tags are protected: the `protect-release-tags` ruleset blocks
+      deletion and update of `refs/tags/v*`.
+- [x] The `pypi` environment deploys only from `v*` tags.
+- [x] Dependabot alerts and security updates are enabled.
 
 ## Per-release checklist
 
