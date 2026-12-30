@@ -301,6 +301,8 @@ def _emit(value: Any, json_output: bool = False) -> None:
                 )
             else:
                 typer.echo(f"{entry['name']}{suffix}")
+    elif value.get("recursive"):
+        _echo_tree_result(value)
     elif value.get("deleted") is True and "resource" in value:
         typer.echo(
             f"Deleted {value['resource']} (uncommitted): commit to record the "
@@ -338,6 +340,33 @@ def _emit(value: Any, json_output: bool = False) -> None:
         typer.echo(
             json.dumps(json_safe(value), ensure_ascii=False, indent=2, default=str)
         )
+
+
+def _echo_tree_result(value: dict[str, Any]) -> None:
+    """Human output of a recursive mv / rm."""
+    # Without a message nothing is committed and no item says why.
+    pending = not value["committed"] and not any(
+        item.get("reason") for item in value["items"]
+    )
+    for item in value["items"]:
+        if value.get("moved"):
+            line = f"Renamed {item['from']} -> {item['to']}"
+        else:
+            line = f"Deleted {item['resource']}"
+        if item.get("commit"):
+            line += f" (revision {item['commit']['seq']})"
+        elif item.get("reason") == "no_history":
+            line += " (no commits yet)"
+        typer.echo(line)
+    count = value["count"]
+    noun = "file" if count == 1 else "files"
+    if value.get("moved"):
+        summary = f"Moved {value['from']}/ -> {value['to']}/ ({count} {noun})"
+    else:
+        summary = f"Deleted {value['directory']}/ ({count} {noun})"
+    if pending:
+        summary += ": uncommitted, commit each file or discard to undo"
+    typer.echo(summary)
 
 
 def _run(
@@ -547,16 +576,30 @@ def move_command(
     message: str | None = typer.Option(None, "--message", "-m"),
     author: str | None = typer.Option(None, "--author"),
     expected_revision: str | None = typer.Option(None, "--if-match"),
+    recursive: bool = typer.Option(
+        False,
+        "--recursive",
+        "-r",
+        help="Move a directory: every tracked file below it, as one operation.",
+    ),
     json_output: bool = typer.Option(False, "--json"),
 ) -> None:
-    """Rename a tracked file, keeping its full history and id."""
+    """Rename a tracked file, keeping its full history and id.
+
+    With -r, move a directory: each tracked file below it keeps its id and
+    history. Refused if the directory holds untracked files or the destination
+    already exists; nothing moves unless everything can.
+    """
 
     def action() -> dict[str, Any]:
         if int(scratch) + int(message is not None) != 1:
             raise InvalidArgument("choose exactly one of --scratch or --message")
-        return ChrononRepository(vault=_active_vault()).move(
-            source, destination, message, author, expected_revision
-        )
+        repository = ChrononRepository(vault=_active_vault())
+        if recursive:
+            if expected_revision is not None:
+                raise InvalidArgument("--if-match does not apply to a recursive move")
+            return repository.move_tree(source, destination, message, author)
+        return repository.move(source, destination, message, author, expected_revision)
 
     _run(action, json_output)
 
@@ -593,21 +636,32 @@ def remove_command(
     message: str | None = typer.Option(None, "--message", "-m"),
     author: str | None = typer.Option(None, "--author"),
     expected_revision: str | None = typer.Option(None, "--if-match"),
+    recursive: bool = typer.Option(
+        False,
+        "--recursive",
+        "-r",
+        help="Delete every tracked file below a directory, as one operation.",
+    ),
     json_output: bool = typer.Option(False, "--json"),
 ) -> None:
     """Delete a tracked file and record the deletion, keeping its history.
 
     Only a clean file can be deleted, so it can always be restored with
     'chronon rollback <path> latest~1'. Recreating the path continues its
-    history.
+    history. With -r, delete a directory: refused if it holds untracked files
+    or any file that could not be deleted on its own; nothing is deleted
+    unless everything can be.
     """
 
     def action() -> dict[str, Any]:
         if int(scratch) + int(message is not None) != 1:
             raise InvalidArgument("choose exactly one of --scratch or --message")
-        return ChrononRepository(vault=_active_vault()).delete(
-            resource, message, author, expected_revision
-        )
+        repository = ChrononRepository(vault=_active_vault())
+        if recursive:
+            if expected_revision is not None:
+                raise InvalidArgument("--if-match does not apply to a recursive delete")
+            return repository.delete_tree(resource, message, author)
+        return repository.delete(resource, message, author, expected_revision)
 
     _run(action, json_output)
 

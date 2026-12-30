@@ -334,7 +334,9 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
 - `move_resource`/`chronon mv` keeps history. A rename is recorded as its own
   revision (with the old and new path) when you pass a commit message; every
   revision stores the path it had. A rename spanning the diff range shows as a
-  `renamed: old -> new` line. `copy_resource`/`chronon cp` makes a
+  `renamed: old -> new` line. To move a whole directory pass `recursive=true`
+  (`chronon mv -r`): every tracked file below it is renamed in one operation,
+  or none is. `copy_resource`/`chronon cp` makes a
   fresh resource (new id, history from revision 0) that records where it was
   copied from.
 - `delete_resource`/`chronon rm` removes the file and records the deletion as a
@@ -342,7 +344,9 @@ conflicts with the URI's vault is rejected rather than silently resolved."""
   deleted — commit or discard pending changes first. A deleted file is hidden
   from listings (`include_deleted`/`--all` shows it), reads of it fail with
   `resource_deleted`, `rollback` at `latest~1` restores it, and
-  `create_resource` on the same path continues its history. Never delete a file
+  `create_resource` on the same path continues its history. `recursive=true`
+  (`chronon rm -r`) deletes every tracked file below a directory, or none if
+  any of them cannot be deleted. Never delete a file
   just by removing it on disk: that leaves it `missing` with nothing recorded.
 - Prefer one-shot writes with a commit message over separate save-then-commit;
   message cost is near zero for an agent, and it keeps history dense and useful.

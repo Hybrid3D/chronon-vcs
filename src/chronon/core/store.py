@@ -196,6 +196,10 @@ class Store:
         self.root = resolve_root(vault, root)
         self.metadata = self.root / ".chronon"
         self._id_cache: dict[str, str] = {}
+        # Results of normalize_resource for this Store's lifetime (one CLI call
+        # or one MCP request). Resolving walks every path component with lstat,
+        # and a single listing normalizes each resource a dozen times.
+        self._normalize_cache: dict[str, str] = {}
         try:
             self.config = tomllib.loads(
                 (self.metadata / "config.toml").read_text(encoding="utf-8")
@@ -223,6 +227,15 @@ class Store:
             )
 
     def normalize_resource(self, resource: str | Path) -> str:
+        key = str(resource)
+        cached = self._normalize_cache.get(key)
+        if cached is not None:
+            return cached
+        relative = self._normalize_resource(resource)
+        self._normalize_cache[key] = relative
+        return relative
+
+    def _normalize_resource(self, resource: str | Path) -> str:
         supplied = Path(resource).expanduser()
         absolute = (
             supplied.resolve()

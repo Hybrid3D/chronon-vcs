@@ -71,6 +71,7 @@ baseline to keep editing, or `discard --force` it to restore the last commit.
 ```bash
 chronon rm config/old.yml -m "retire legacy config" --if-match '<rev>'
 chronon rm config/old.yml --scratch          # pending until `commit`; `discard` undoes it
+chronon rm -r config/legacy -m "retire legacy configs"  # every tracked file below it
 chronon ls --all                             # include deleted files
 chronon log config/old.yml                   # the deletion is a revision: "(deleted)"
 chronon rollback config/old.yml latest~1 -m "bring it back"
@@ -85,6 +86,12 @@ same path again (`write`, MCP `create_resource`) continues its history. A path
 holding a deleted file cannot be the destination of `mv` or `cp`. Committing a
 file that was removed outside Chronon (`missing`) records its deletion.
 
+`rm -r DIR` deletes every tracked file below a directory, each with its own
+deletion revision. It is all or nothing: it is refused, with nothing deleted,
+if the directory holds a file Chronon does not track or any file `rm` would
+refuse on its own; the error lists them. `--if-match` does not apply, and files
+already deleted are left as they are.
+
 ## History and recovery
 
 ```bash
@@ -94,10 +101,18 @@ chronon show config.yml 1
 chronon path-history config.yml servers.web.port
 chronon rollback config.yml 1 -m "restore original settings" --if-match '<rev>'
 chronon mv config.yml config/web.yml     # keeps identity and history
+chronon mv -r config guides/config -m "reorganize"  # a whole directory
 chronon cp config/web.yml web.example.yml  # new resource, records its origin
 ```
 
 `rollback` adds a new commit; history is never rewritten.
+
+`mv -r SRC DST` moves a directory: every tracked file below it keeps its id and
+history, and gets its own rename revision (or a pending rename with
+`--scratch`). It is all or nothing and does not merge: it is refused, with
+nothing moved, if `SRC` holds untracked files, `DST` exists and is not an empty
+directory, or (with `-m`) a file has uncommitted content. Files already deleted
+keep their history at the old path.
 
 Revisions can be `1`, `working`, `latest`, `latest~3`, `2026-08-01`,
 `2026-08-01T13:30:00+09:00`, or `7d ago` / `3h ago` / `30m ago`. YAML and JSON

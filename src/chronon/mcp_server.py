@@ -121,6 +121,7 @@ def move_resource(
     message: str | None = None,
     author: str | None = None,
     expected_revision: str | None = None,
+    recursive: bool = False,
     vault: str | None = None,
 ) -> dict[str, Any]:
     """Rename a tracked file, preserving its full history and its resource id.
@@ -129,12 +130,25 @@ def move_resource(
     and new path) together with any uncommitted content change. Without one it
     is an uncommitted scratch rename: the file is ``dirty`` until committed with
     ``commit_resource``. Pass ``working_revision`` as ``expected_revision``.
+
+    With ``recursive`` true, ``source`` and ``destination`` are directories:
+    every tracked file below ``source`` is renamed this way in one operation
+    (no ``expected_revision``). Refused, with nothing moved, if the directory
+    holds untracked files, the destination exists, or (with a ``message``) a
+    file has uncommitted content; the error lists the files in the way.
     """
-    return _safe(
-        lambda: ChrononRepository(vault=vault).move(
-            source, destination, message, author, expected_revision
-        )
-    )
+
+    def action() -> dict[str, Any]:
+        repository = ChrononRepository(vault=vault)
+        if recursive:
+            if expected_revision is not None:
+                raise InvalidArgument(
+                    "expected_revision does not apply to a recursive move"
+                )
+            return repository.move_tree(source, destination, message, author)
+        return repository.move(source, destination, message, author, expected_revision)
+
+    return _safe(action)
 
 
 @mcp.tool()
@@ -157,6 +171,7 @@ def delete_resource(
     message: str | None = None,
     author: str | None = None,
     expected_revision: str | None = None,
+    recursive: bool = False,
     vault: str | None = None,
 ) -> dict[str, Any]:
     """Delete a tracked file and record the deletion, keeping its history.
@@ -168,12 +183,24 @@ def delete_resource(
     changes first. Restore a deleted file with ``rollback_resource`` at
     ``latest~1``; ``create_resource`` on the same path continues its history.
     Pass ``working_revision`` as ``expected_revision``.
+
+    With ``recursive`` true, ``resource`` is a directory: every tracked file
+    below it is deleted this way in one operation (no ``expected_revision``).
+    Refused, with nothing deleted, if the directory holds untracked files or a
+    file that could not be deleted on its own; the error lists them.
     """
-    return _safe(
-        lambda: ChrononRepository(vault=vault).delete(
-            resource, message, author, expected_revision
-        )
-    )
+
+    def action() -> dict[str, Any]:
+        repository = ChrononRepository(vault=vault)
+        if recursive:
+            if expected_revision is not None:
+                raise InvalidArgument(
+                    "expected_revision does not apply to a recursive delete"
+                )
+            return repository.delete_tree(resource, message, author)
+        return repository.delete(resource, message, author, expected_revision)
+
+    return _safe(action)
 
 
 @mcp.tool()

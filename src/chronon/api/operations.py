@@ -17,6 +17,7 @@ import yaml
 from chronon.core.diff import binary_comparison, compare_content
 from chronon.core.errors import (
     BinaryResource,
+    ChrononError,
     EditMismatch,
     FileError,
     ForeignChange,
@@ -27,6 +28,7 @@ from chronon.core.errors import (
     PreconditionRequired,
     ResourceAlreadyTracked,
     ResourceDeleted,
+    ResourceNotTracked,
     RevisionConflict,
     ValidationFailed,
 )
@@ -274,6 +276,44 @@ def _restore_bytes(path: Path, data: bytes | None) -> None:
         path.unlink(missing_ok=True)
     else:
         path.write_bytes(data)
+
+
+class _Batch:
+    """Undo and finalize steps gathered across several per-file operations.
+
+    A recursive move or delete runs one per-file step after another. Each step
+    still undoes itself when it fails, but once it succeeds it hands its undo
+    steps here, so a later failure can roll back the whole tree; steps that
+    destroy what an undo needs (pruning directories, dropping backups) wait in
+    ``finalize`` until every file has succeeded.
+    """
+
+    def __init__(self) -> None:
+        self.undo: list[Callable[[], None]] = []
+        self.finalize: list[Callable[[], None]] = []
+
+    def rollback(self) -> None:
+        for step in reversed(self.undo):
+            with suppress(OSError):
+                step()
+
+    def complete(self) -> None:
+        for step in self.finalize:
+            with suppress(OSError):
+                step()
+
+
+def _blocker(
+    resource: str, status: dict[str, Any], reason: ChrononError | str
+) -> dict[str, Any]:
+    """One entry of the ``blocked`` list a refused tree operation reports."""
+    entry: dict[str, Any] = {"resource": resource, "state": status["state"]}
+    if isinstance(reason, ChrononError):
+        entry["error"] = reason.code
+        entry["message"] = reason.message
+    else:
+        entry["message"] = reason
+    return entry
 
 
 def _author(author: str | None) -> str:
@@ -646,12 +686,12 @@ class ChrononRepository:
     def status(self, resource: str | Path) -> dict[str, Any]:
         resource = self._select(resource)
         relative = self.store.require_tracked(resource)
-        result = resource_state(self.store, relative)
+        commits = read_index(self.store, relative)
+        result = resource_state(self.store, relative, commits)
         if result["working_hash"] is None or result["binary"]:
             result["diff"] = None
             result["validation_issues"] = []
             return result
-        commits = read_index(self.store, relative)
         if commits and result["state"] != "clean":
             latest = self._committed_content(relative, commits[-1])
             working = self._working_content(relative)
@@ -883,18 +923,226 @@ class ChrononRepository:
             result["history_count"] = len(read_index(self.store, target))
             return self._with_working_state(result, target)
 
+    @contextmanager
+    def _lock_many(self, resources: Sequence[str]) -> Iterator[None]:
+        """Lock many resources in a stable order so trees cannot deadlock."""
+        with ExitStack() as stack:
+            for relative in sorted(set(resources)):
+                stack.enter_context(resource_operation_lock(self.store, relative))
+            yield
+
+    def _tree_members(self, directory: str) -> tuple[str, list[str]]:
+        """A directory's repository path and the live tracked files below it."""
+        relative = self.store.normalize_directory(directory)
+        if relative == ".":
+            raise InvalidArgument(
+                "the repository root cannot be moved or deleted recursively"
+            )
+        if self.store.is_tracked(relative) or (self.store.root / relative).is_file():
+            raise InvalidArgument(
+                "path is a file, not a directory",
+                resource=relative,
+                hint="leave out recursive (-r) to move or delete a single file",
+            )
+        prefix = f"{relative}/"
+        members = [
+            resource
+            for resource in self.store.tracked_resources()
+            if resource.startswith(prefix) and not self._is_deleted(resource)
+        ]
+        if not members:
+            raise ResourceNotTracked(
+                "no tracked files below the directory",
+                resource=relative,
+                hint="list it with list_directory to see what chronon tracks there",
+            )
+        return relative, members
+
+    def _reject_untracked_files(
+        self, directory: str, members: Sequence[str], action: str
+    ) -> None:
+        """Refuse a tree operation when the directory holds files Chronon does
+        not track: moving them would act on unversioned data, and leaving them
+        behind would split the directory."""
+        base = self.store.root / directory
+        if not base.is_dir():
+            return
+        known = set(members)
+        untracked: list[str] = []
+        for current, dirs, files in os.walk(base):
+            dirs.sort()
+            names = sorted(files) + [
+                name for name in dirs if os.path.islink(os.path.join(current, name))
+            ]
+            for name in names:
+                path = (Path(current) / name).relative_to(self.store.root).as_posix()
+                if path not in known:
+                    untracked.append(path)
+        if untracked:
+            raise PreconditionRequired(
+                "directory holds files chronon does not track",
+                resource=directory,
+                untracked=sorted(untracked),
+                hint=f"add and commit them, or take them out of the directory, "
+                f"before {action} it; nothing was changed",
+            )
+
+    @staticmethod
+    def _prune_empty_tree(directory: Path) -> None:
+        """Remove ``directory`` and every directory below it that is empty."""
+        if not directory.is_dir() or directory.is_symlink():
+            return
+        for current, _dirs, _files in os.walk(directory, topdown=False):
+            with suppress(OSError):
+                os.rmdir(current)
+
+    def move_tree(
+        self,
+        source: str | Path,
+        destination: str | Path,
+        message: str | None = None,
+        author: str | None = None,
+    ) -> dict[str, Any]:
+        """Move a directory, renaming every tracked file below it like ``move``.
+
+        Each file keeps its id and history and gets its own rename revision
+        (with a ``message``) or a pending rename (without one). Every check runs
+        before anything moves, and a failure part way through moves the files
+        already renamed back, so the tree moves as one.
+
+        Refused when the directory holds untracked files, when the destination
+        exists and is not an empty directory (there is no merge), or, with a
+        ``message``, when a file has uncommitted content or a foreign change.
+        Files whose deletion is committed keep their history at the old path.
+        """
+        if message is not None and not message.strip():
+            raise InvalidArgument("commit message must not be empty")
+        source, destination = self._select_pair(source, destination)
+        origin_dir, members = self._tree_members(source)
+        target_dir = self.store.normalize_directory(destination)
+        if target_dir == ".":
+            raise InvalidArgument("destination cannot be the repository root")
+        if target_dir == origin_dir:
+            raise InvalidArgument(
+                "source and destination are the same path", resource=origin_dir
+            )
+        if target_dir.startswith(f"{origin_dir}/"):
+            raise InvalidArgument(
+                "cannot move a directory into itself",
+                resource=origin_dir,
+                destination=target_dir,
+            )
+        target_path = self.store.root / target_dir
+        if target_path.is_symlink() or (
+            target_path.exists()
+            and not (target_path.is_dir() and not any(target_path.iterdir()))
+        ):
+            raise FileError(
+                "destination path already exists",
+                resource=target_dir,
+                hint="a recursive move does not merge into an existing directory; "
+                "choose a new path",
+            )
+        pairs = [
+            (member, f"{target_dir}{member[len(origin_dir) :]}") for member in members
+        ]
+        with self._lock_many([path for pair in pairs for path in pair]):
+            self._reject_untracked_files(origin_dir, members, "moving")
+            blocked: list[dict[str, Any]] = []
+            plans: list[tuple[str, str, bool]] = []
+            for origin, target in pairs:
+                status = resource_state(self.store, origin)
+                commits = read_index(self.store, origin)
+                # A pending rename moved back to its committed path has nothing
+                # left to record: it simply ends up clean.
+                commit_now = (
+                    message is not None
+                    and bool(commits)
+                    and commits[-1].path not in (None, target)
+                )
+                if status["working_hash"] is None:
+                    blocked.append(
+                        _blocker(origin, status, "working copy does not exist")
+                    )
+                    continue
+                if commit_now and (
+                    status["state"] == "foreign"
+                    or status["working_hash"] != status["latest_hash"]
+                ):
+                    blocked.append(
+                        _blocker(
+                            origin,
+                            status,
+                            "uncommitted content change; commit or discard it first",
+                        )
+                    )
+                    continue
+                self._check_destination_free(target)
+                if commit_now:
+                    self._validate(origin, self._working_content(origin))
+                plans.append((origin, target, commit_now))
+            if blocked:
+                raise PreconditionRequired(
+                    "some files below the directory cannot be moved",
+                    resource=origin_dir,
+                    blocked=blocked,
+                    hint="nothing was moved",
+                )
+            batch = _Batch()
+            items: list[dict[str, Any]] = []
+            try:
+                for origin, target, commit_now in plans:
+                    moved = self._relocate(
+                        origin,
+                        target,
+                        message if commit_now else None,
+                        author,
+                        batch,
+                    )
+                    item: dict[str, Any] = {
+                        "id": moved["id"],
+                        "from": origin,
+                        "to": target,
+                        "committed": moved["commit"] is not None,
+                    }
+                    if moved["commit"] is not None:
+                        item["commit"] = moved["commit"].as_dict()
+                    elif message is not None:
+                        item["reason"] = (
+                            "no_history"
+                            if not read_index(self.store, target)
+                            else "back_at_committed_path"
+                        )
+                    items.append(item)
+            except BaseException:
+                batch.rollback()
+                raise
+            batch.complete()
+            self._prune_empty_tree(self.store.root / origin_dir)
+        return {
+            "moved": True,
+            "recursive": True,
+            "from": origin_dir,
+            "to": target_dir,
+            "committed": any(item["committed"] for item in items),
+            "count": len(items),
+            "items": items,
+        }
+
     def _relocate(
         self,
         origin: str,
         target: str,
         message: str | None,
         author: str | None,
+        batch: _Batch | None = None,
     ) -> dict[str, Any]:
         """Rename ``origin`` to ``target`` (and commit it, given a ``message``).
 
         The caller holds both resource locks and has checked preconditions. Every
         step is undone if a later one fails, so the rename and its commit land
-        together or not at all.
+        together or not at all. With a ``batch`` the undo steps are handed to it
+        on success, and pruning waits for ``batch.complete``.
         """
         origin_file = self.store.root / origin
         target_file = self.store.root / target
@@ -972,7 +1220,16 @@ class ChrononRepository:
         finally:
             self.store.forget_id_cache(origin)
             self.store.forget_id_cache(target)
-        self._prune_empty_parents(origin_meta.parent, self.store.metadata / "resources")
+        resources_dir = self.store.metadata / "resources"
+        if batch is None:
+            self._prune_empty_parents(origin_meta.parent, resources_dir)
+        else:
+            batch.undo.extend(undo)
+            batch.undo.append(lambda: self.store.forget_id_cache(origin))
+            batch.undo.append(lambda: self.store.forget_id_cache(target))
+            batch.finalize.append(
+                lambda: self._prune_empty_parents(origin_meta.parent, resources_dir)
+            )
         return {
             "id": resource_id,
             "path_log": descriptor["path_log"],
@@ -1165,43 +1422,119 @@ class ChrononRepository:
             raise InvalidArgument("commit message must not be empty", resource=relative)
         with resource_operation_lock(self.store, relative):
             status = resource_state(self.store, relative)
-            state = status["state"]
-            if state == "deleted" or status.get("pending_delete"):
-                self._reject_deleted(relative, status)
-            if state == "foreign":
-                raise ForeignChange(
-                    "working copy was modified outside chronon",
-                    resource=relative,
-                    hint="commit or discard the external change before deleting",
-                )
-            if state == "untracked" or (
-                state == "missing" and not status["latest_seq"]
-            ):
-                raise PreconditionRequired(
-                    "resource has no commits, so its deletion could not be undone",
-                    resource=relative,
-                    state=state,
-                    hint="commit it first; a deletion only removes committed content",
-                )
-            if state == "dirty":
-                raise PreconditionRequired(
-                    "resource has uncommitted changes",
-                    resource=relative,
-                    state=state,
-                    pending_rename=status.get("pending_rename"),
-                    hint="commit or discard them first; a deletion only removes "
-                    "committed content",
-                )
+            self._check_deletable(relative, status)
             self._check_working_revision(relative, status, expected_revision)
             return self._delete_locked(relative, message, author)
 
-    def _delete_locked(
-        self, relative: str, message: str | None, author: str | None
+    def _check_deletable(self, relative: str, status: dict[str, Any]) -> None:
+        """Refuse to delete anything that history could not bring back."""
+        state = status["state"]
+        if state == "deleted" or status.get("pending_delete"):
+            self._reject_deleted(relative, status)
+        if state == "foreign":
+            raise ForeignChange(
+                "working copy was modified outside chronon",
+                resource=relative,
+                hint="commit or discard the external change before deleting",
+            )
+        if state == "untracked" or (state == "missing" and not status["latest_seq"]):
+            raise PreconditionRequired(
+                "resource has no commits, so its deletion could not be undone",
+                resource=relative,
+                state=state,
+                hint="commit it first; a deletion only removes committed content",
+            )
+        if state == "dirty":
+            raise PreconditionRequired(
+                "resource has uncommitted changes",
+                resource=relative,
+                state=state,
+                pending_rename=status.get("pending_rename"),
+                hint="commit or discard them first; a deletion only removes "
+                "committed content",
+            )
+
+    def delete_tree(
+        self,
+        directory: str | Path,
+        message: str | None = None,
+        author: str | None = None,
     ) -> dict[str, Any]:
+        """Delete every tracked file below ``directory``, like ``git rm -r``.
+
+        Each file gets its own deletion revision (or a pending deletion without
+        a ``message``), exactly as ``delete`` would record it. The checks run on
+        every file before anything is removed, and a failure part way through
+        restores the files already deleted, so the tree goes or stays as one.
+
+        Refused when any file below ``directory`` is not tracked (it has no
+        history to restore it from) or any tracked file could not be deleted on
+        its own (uncommitted, foreign or never committed). Files whose deletion
+        is already committed are left as they are.
+        """
+        if message is not None and not message.strip():
+            raise InvalidArgument("commit message must not be empty")
+        directory = self._select(directory)
+        relative, members = self._tree_members(directory)
+        with self._lock_many(members):
+            self._reject_untracked_files(relative, members, "deleting")
+            blocked: list[dict[str, Any]] = []
+            for member in members:
+                status = resource_state(self.store, member)
+                try:
+                    self._check_deletable(member, status)
+                except ChrononError as exc:
+                    blocked.append(_blocker(member, status, exc))
+            if blocked:
+                raise PreconditionRequired(
+                    "some files below the directory cannot be deleted",
+                    resource=relative,
+                    blocked=blocked,
+                    hint="commit or discard their changes first; nothing was deleted",
+                )
+            batch = _Batch()
+            items: list[dict[str, Any]] = []
+            try:
+                for member in members:
+                    result = self._delete_locked(member, message, author, batch)
+                    item: dict[str, Any] = {
+                        "resource": member,
+                        "committed": result["committed"],
+                    }
+                    if "commit" in result:
+                        item["commit"] = result["commit"]
+                    items.append(item)
+            except BaseException:
+                batch.rollback()
+                raise
+            batch.complete()
+        return {
+            "deleted": True,
+            "recursive": True,
+            "directory": relative,
+            "committed": message is not None,
+            "count": len(items),
+            "items": items,
+        }
+
+    def _delete_locked(
+        self,
+        relative: str,
+        message: str | None,
+        author: str | None,
+        batch: _Batch | None = None,
+    ) -> dict[str, Any]:
+        """Remove the working file and record (or stage) its deletion.
+
+        With a ``batch`` the undo steps are handed to it on success, and the
+        backup of the working file is kept until ``batch.complete``.
+        """
         working = self.store.working_path(relative)
         meta = self.store.resource_dir(relative)
         state_path = meta / "state.json"
+        index_path = meta / "index.jsonl"
         prior_state = _read_bytes(state_path)
+        prior_index = _read_bytes(index_path)
         backup: Path | None = None
         if working.is_file():
             backup = meta / f".deleting.{new_resource_id()}"
@@ -1223,10 +1556,26 @@ class ChrononRepository:
                 if backup is not None:
                     os.rename(backup, working)
             raise
-        if backup is not None:
-            backup.unlink(missing_ok=True)
-            with suppress(OSError):
-                self._prune_empty_parents(working.parent, self.store.root)
+
+        def finish() -> None:
+            if backup is not None:
+                backup.unlink(missing_ok=True)
+                with suppress(OSError):
+                    self._prune_empty_parents(working.parent, self.store.root)
+
+        if batch is None:
+            finish()
+        else:
+
+            def undo() -> None:
+                _restore_bytes(index_path, prior_index)
+                _restore_bytes(state_path, prior_state)
+                if backup is not None:
+                    working.parent.mkdir(parents=True, exist_ok=True)
+                    os.rename(backup, working)
+
+            batch.undo.append(undo)
+            batch.finalize.append(finish)
         return result
 
     def _content_at(self, resource: str, ref: str | int) -> tuple[str, Commit | None]:

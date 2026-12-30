@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .errors import FileError
-from .snapshot import read_index
+from .snapshot import Commit, read_index
 from .store import Store, atomic_write_json, content_hash
 from .text import read_working_text
 
@@ -58,7 +58,9 @@ def working_revision(generation: int, working_hash: str) -> str:
 DELETED_HASH = "deleted"
 
 
-def resource_state(store: Store, resource: str) -> dict[str, Any]:
+def resource_state(
+    store: Store, resource: str, commits: list[Commit] | None = None
+) -> dict[str, Any]:
     """Classify the working copy against the latest commit.
 
     A missing working file is ``deleted`` when the latest commit records the
@@ -66,11 +68,15 @@ def resource_state(store: Store, resource: str) -> dict[str, Any]:
     deletion is not committed yet, and ``missing`` when it vanished outside
     Chronon. The first two get a ``working_revision`` so a later commit,
     discard or recreation can still compare-and-swap against them.
+
+    ``commits`` lets a caller that already read the history index pass it in
+    instead of having it read a second time.
     """
     resource = store.require_tracked(resource)
     resource_id = store.ensure_resource_id(resource)
     working = store.working_path(resource)
-    commits = read_index(store, resource)
+    if commits is None:
+        commits = read_index(store, resource)
     state_file = read_state_file(store, resource)
     generation = (state_file or {}).get("working_generation", 0)
     if (
