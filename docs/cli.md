@@ -193,7 +193,7 @@ invoking it. This is an instruction, not an access-control boundary.
 | `rollback FILE REV` | Restore a revision as a new commit |
 | `discard`, `accept` | Resolve uncommitted or foreign changes |
 | `schema-register`, `validate` | JSON Schema validation |
-| `agent-setup`, `agent-instructions` | Agent guidance ([details](agents.md)) |
+| `agent-instructions` | Print agent guidance ([details](agents.md)) |
 | `add-vault`, `list-vaults`, `remove-vault` | Manage vault names |
 | `set-vault`, `unset-vault` | Pin a workspace to a vault |
 | `admin vault-path`, `admin set-vault-path` | Human-only registry administration |

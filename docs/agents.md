@@ -1,57 +1,27 @@
 # Using Chronon with AI agents
 
-Agents learn the Chronon workflow from a generated `CHRONON.md`, then use the
+Agents learn the Chronon workflow from the usage guide, then use the
 `chronon-mcp` server (preferred) or the `chronon` CLI.
 
-## `agent-setup`
+## Agent guidance
 
-Run it in the workspace where the agent starts. It does not need to be a vault.
-
-```bash
-chronon agent-setup --vault knowledge   # fix one target vault
-chronon agent-setup                     # agent uses whichever vault the user names
-```
-
-```console
-$ chronon agent-setup --vault knowledge
-Created /home/me/work/client-app/CHRONON.md
-Updated /home/me/work/client-app/CLAUDE.md -> CHRONON.md
-```
-
-`CHRONON.md` is linked from every instruction file that already exists
-(`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.github/copilot-instructions.md`), or
-from `AGENTS.md` if none exist. Choose targets with `--link FILE` (repeatable)
-or skip with `--no-link`.
-
-Generated content sits between `<!-- chronon:... -->` markers, so re-running
-`agent-setup` refreshes it without touching your own text. **Re-run it after
-every Chronon upgrade**, and do not copy the workflow into `CLAUDE.md` or
-`AGENTS.md` by hand, since a hand-written copy goes stale silently.
-
-### Useful flags
-
-```bash
-chronon agent-setup --vault knowledge --permissions   # allowlist safe commands in Claude Code
-chronon agent-setup --check                           # report stale files, write nothing (exit 1)
-```
-
-`--permissions` merges rules into `.claude/settings.local.json`, respecting
-existing `deny` rules. It allows read-only commands and writes that leave an
-undoable commit. `discard`, `accept`, vault-registry commands, and `admin` still
-require approval.
-
-### Guidance as text
-
-To get the same guidance without writing a file (for a system prompt, for
-example):
+Print the guide as text and paste it into the agent's instructions or system
+prompt:
 
 ```bash
 chronon agent-instructions --vault knowledge [--allow-scratch]
 ```
 
-The MCP equivalent is `get_agent_instructions`. By default the text requires
-the agent to finish each change with a commit; `--allow-scratch` also documents
-uncommitted scratch writes.
+The MCP equivalent is `get_agent_instructions`; an agent connected over MCP can
+fetch it on its own. By default the text requires the agent to finish each
+change with a commit; `--allow-scratch` also documents uncommitted scratch
+writes.
+
+The MCP tool `write_agent_instructions` writes the same guide to a
+`CHRONON.md` and adds a pointer to it in the instruction files the client
+loads (`CLAUDE.md`, `AGENTS.md`, ...). Generated content sits between
+`<!-- chronon:... -->` markers, so writing it again refreshes it without
+touching your own text.
 
 ## MCP server
 
@@ -88,8 +58,8 @@ if the MCP call itself succeeded.
 5. Checks the diff, validates, and commits with a meaningful message.
 6. On `revision_conflict`, re-reads and reconciles instead of retrying.
 
-For clients that do not load instruction files automatically, attach
-`CHRONON.md` or start the prompt with "First read CHRONON.md and follow it."
+For clients that do not load instruction files automatically, paste the
+guide into the prompt, or attach `CHRONON.md` if one was written.
 
 The generated rules are guidance for the agent, not a security boundary. An
 agent with the same filesystem permissions as you can still reach the raw files.

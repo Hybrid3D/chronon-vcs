@@ -140,15 +140,13 @@ def write_agent_instructions(
     filename: str = "CHRONON.md",
     link: bool = True,
     link_targets: Sequence[str] | None = None,
-    permissions: bool = False,
 ) -> dict[str, Any]:
     """Write AI guidance outside a vault, optionally specialized for one vault.
 
     Unless ``link`` is false, the guide is also referenced from the instruction
     files the AI clients in this workspace load on their own, so no manual
     wiring step is left for the user. ``link_targets`` overrides the detected
-    files with an explicit list. ``permissions`` additionally allowlists the
-    recoverable Chronon commands in Claude Code's local settings.
+    files with an explicit list.
     """
     from chronon.core.docs import (
         detect_link_targets,
@@ -171,58 +169,6 @@ def write_agent_instructions(
         ensure_agent_link(Path(directory), target, filename, vault=vault)
         for target in targets
     ]
-    if permissions:
-        from chronon.core.permissions import ensure_permissions
-
-        result["permissions"] = ensure_permissions(Path(directory), vault=vault)
-    return result
-
-
-def check_agent_instructions(
-    directory: str | Path = ".",
-    vault: str | None = None,
-    filename: str = "CHRONON.md",
-    link: bool = True,
-    link_targets: Sequence[str] | None = None,
-    permissions: bool = False,
-) -> dict[str, Any]:
-    """Report whether the generated guidance and its pointers are up to date.
-
-    Writes nothing. ``current`` is false when re-running the generator would
-    change anything, which is the signal after a Chronon upgrade or when someone
-    has edited a generated block by hand.
-    """
-    from chronon.core.docs import (
-        check_agent_link,
-        check_agents_md,
-        detect_link_targets,
-    )
-    from chronon.core.vaults import resolve_vault
-
-    if vault:
-        resolve_vault(vault)
-    result = check_agents_md(Path(directory), filename, vault=vault)
-    result["checked"] = True
-    if link:
-        targets = (
-            list(link_targets)
-            if link_targets is not None
-            else detect_link_targets(Path(directory), exclude=filename)
-        )
-        result["links"] = [
-            check_agent_link(Path(directory), target, filename, vault=vault)
-            for target in targets
-        ]
-    if permissions:
-        from chronon.core.permissions import check_permissions
-
-        result["permissions"] = check_permissions(Path(directory), vault=vault)
-    dependents = [*result.get("links", [])]
-    if "permissions" in result:
-        dependents.append(result["permissions"])
-    result["current"] = result["current"] and all(
-        entry["current"] for entry in dependents
-    )
     return result
 
 

@@ -17,14 +17,12 @@ from chronon.api.operations import (
     add_vault,
     admin_set_vault_path,
     admin_vault_path,
-    check_agent_instructions,
     get_agent_instructions,
     init_repository,
     list_vaults,
     remove_vault,
     set_vault,
     unset_vault,
-    write_agent_instructions,
 )
 from chronon.core.errors import ChrononError, InvalidArgument
 from chronon.core.text import encode_working_text, json_safe, read_working_text
@@ -114,55 +112,6 @@ def configure_cli(
 
 def _active_vault() -> str | None:
     return _ACTIVE_VAULT.get()
-
-
-def _agent_setup_verb(value: dict[str, Any]) -> str:
-    if value.get("created"):
-        return "Created"
-    return "Updated" if value.get("updated") else "Unchanged"
-
-
-def _echo_skipped_rules(value: dict[str, Any]) -> None:
-    for rule in value.get("skipped", []):
-        typer.echo(f"chronon: not allowlisted, an existing deny rule wins: {rule}")
-
-
-def _echo_agent_setup_check(value: dict[str, Any]) -> None:
-    entries = [value, *value.get("links", [])]
-    if "permissions" in value:
-        entries.append(value["permissions"])
-    for entry in entries:
-        suffix = f" -> {entry['references']}" if "references" in entry else ""
-        typer.echo(f"{entry['status']:<8} {entry['path']}{suffix}")
-    if "permissions" in value:
-        _echo_skipped_rules(value["permissions"])
-    if not value["current"]:
-        typer.echo(
-            "chronon: agent instructions are out of date; "
-            "run 'chronon agent-setup' to refresh them",
-            err=True,
-        )
-
-
-def _echo_agent_setup_result(value: dict[str, Any]) -> None:
-    if value.get("created"):
-        typer.echo(f"Created {value['path']}")
-    elif value.get("updated"):
-        typer.echo(f"Updated {value['path']}")
-    else:
-        typer.echo(f"{value['path']} is already up to date")
-    for link in value.get("links", []):
-        verb = _agent_setup_verb(link)
-        typer.echo(f"{verb} {link['path']} -> {link['references']}")
-    granted = value.get("permissions")
-    if granted:
-        if granted["updated"]:
-            count = len(granted["added"])
-            verb = _agent_setup_verb(granted)
-            typer.echo(f"{verb} {granted['path']} (+{count} chronon rules)")
-        else:
-            typer.echo(f"{granted['path']} already allows the chronon commands")
-        _echo_skipped_rules(granted)
 
 
 def _format_commit_time(value: str | None) -> str:
@@ -266,10 +215,6 @@ def _emit(value: Any, json_output: bool = False) -> None:
             typer.echo(entry["name"])
         if not vaults:
             typer.echo("No registered vaults")
-    elif value.get("checked"):
-        _echo_agent_setup_check(value)
-    elif "path" in value and "updated" in value:
-        _echo_agent_setup_result(value)
     elif "resources" in value:
         resources = value["resources"]
         for item in resources:
@@ -369,16 +314,8 @@ def _echo_tree_result(value: dict[str, Any]) -> None:
     typer.echo(summary)
 
 
-def _run(
-    action: Any,
-    json_output: bool = False,
-    exit_code: Any = None,
-) -> None:
-    """Run `action`, print its result, and map domain failures to exit codes.
-
-    `exit_code` optionally derives a non-zero status from a *successful* result,
-    for read-only commands whose answer is itself pass/fail.
-    """
+def _run(action: Any, json_output: bool = False) -> None:
+    """Run `action`, print its result, and map domain failures to exit codes."""
     try:
         value = action()
         _emit(value, json_output)
@@ -418,10 +355,6 @@ def _run(
         else:
             typer.echo(f"chronon: {exc}", err=True)
         raise typer.Exit(3) from exc
-    if exit_code is not None:
-        status = exit_code(value)
-        if status:
-            raise typer.Exit(status)
 
 
 @app.command("init")
@@ -1122,94 +1055,6 @@ def schema_register(
     )
 
 
-@app.command("agent-setup")
-def agent_setup_command(
-    directory: Path = typer.Argument(
-        Path("."),
-        metavar="[PATH]",
-        help="Directory in which to create or refresh CHRONON.md.",
-    ),
-    link: list[str] = typer.Option(
-        None,
-        "--link",
-        metavar="FILE",
-        help=(
-            "Instruction file that should point at CHRONON.md (repeatable). "
-            "Default: every known agent file present, else AGENTS.md."
-        ),
-    ),
-    no_link: bool = typer.Option(
-        False,
-        "--no-link",
-        help="Write CHRONON.md only; leave instruction files untouched.",
-    ),
-    permissions: bool = typer.Option(
-        False,
-        "--permissions",
-        help=(
-            "Also allowlist the recoverable chronon commands in "
-            ".claude/settings.local.json, so Claude Code stops asking for them."
-        ),
-    ),
-    check: bool = typer.Option(
-        False,
-        "--check",
-        help=(
-            "Write nothing; report whether CHRONON.md and its pointers are "
-            "current and exit 1 if anything would change."
-        ),
-    ),
-    json_output: bool = typer.Option(False, "--json"),
-) -> None:
-    """Write or refresh external AI guidance for using Chronon.
-
-    The destination defaults to the current directory and does not need to be
-    inside a vault. With --vault, every example is specialized for that named
-    vault.
-
-    CHRONON.md is not a filename AI clients load by themselves, so a short
-    pointer block is also written into the instruction files they do load
-    (CLAUDE.md, AGENTS.md, ...). Safe to re-run: only the marked Chronon blocks
-    are updated.
-
-    With --permissions, Claude Code's local settings also gain an allowlist for
-    the chronon commands whose effects are recoverable. With --check nothing is
-    written; the command reports whether a refresh is needed and exits 1 when
-    it is.
-    """
-
-    def targets() -> list[str] | None:
-        if no_link and link:
-            raise InvalidArgument("--link cannot be combined with --no-link")
-        return list(link) if link else None
-
-    def generate() -> dict[str, Any]:
-        return write_agent_instructions(
-            directory,
-            vault=_active_vault(),
-            link=not no_link,
-            link_targets=targets(),
-            permissions=permissions,
-        )
-
-    def inspect() -> dict[str, Any]:
-        return check_agent_instructions(
-            directory,
-            vault=_active_vault(),
-            link=not no_link,
-            link_targets=targets(),
-            permissions=permissions,
-        )
-
-    if check:
-        _run(inspect, json_output, exit_code=lambda value: 0 if value["current"] else 1)
-        return
-    _run(
-        generate,
-        json_output,
-    )
-
-
 @app.command("agent-instructions")
 def agent_instructions_command(
     allow_scratch: bool = typer.Option(
@@ -1225,8 +1070,7 @@ def agent_instructions_command(
 ) -> None:
     """Print the Chronon usage guide for AI agents as text, writing nothing.
 
-    Unlike `agent-setup`, this does not touch the filesystem: the guide is
-    printed to stdout so it can be piped into another instruction file or
+    This does not touch the filesystem: the guide is printed to stdout so it can be piped into another instruction file or
     pasted directly into an agent's own instructions. With --vault, every
     example is specialized for that named vault.
     """

@@ -5,7 +5,6 @@ import pytest
 from typer.testing import CliRunner
 
 from chronon.api.operations import (
-    check_agent_instructions,
     get_agent_instructions,
     init_repository,
     write_agent_instructions,
@@ -29,7 +28,7 @@ runner = CliRunner()
 
 
 @pytest.mark.parametrize("vault", [None, "knowledge"])
-def test_agent_setup_puts_admin_prohibition_first_in_guide_and_links(
+def test_agent_instructions_put_admin_prohibition_first_in_guide_and_links(
     tmp_path: Path, monkeypatch, vault: str | None
 ) -> None:
     monkeypatch.setenv("CHRONON_CONFIG_HOME", str(tmp_path / "config"))
@@ -208,78 +207,6 @@ def test_write_agent_instructions_validates_and_describes_vault(
     assert not (vault / "CHRONON.md").exists()
 
 
-# ── CLI ──────────────────────────────────────────────────────────────────
-
-
-def test_cli_agents_md_command(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-
-    created = runner.invoke(app, ["agent-setup"])
-    assert created.exit_code == 0
-    assert "Created" in created.output
-    assert (tmp_path / "CHRONON.md").is_file()
-
-    unchanged = runner.invoke(app, ["agent-setup"])
-    assert unchanged.exit_code == 0
-    assert "already up to date" in unchanged.output
-
-
-def test_cli_agents_md_command_custom_path(tmp_path: Path, monkeypatch) -> None:
-    destination = tmp_path / "external-project"
-    destination.mkdir()
-    monkeypatch.chdir(tmp_path)
-
-    created = runner.invoke(app, ["agent-setup", str(destination)])
-    assert created.exit_code == 0, created.output
-    assert "Created" in created.output
-    assert (destination / "CHRONON.md").is_file()
-    assert not (tmp_path / "CHRONON.md").exists()
-    # A workspace with no instruction file still ends up loading the guide.
-    assert (destination / "AGENTS.md").is_file()
-    assert not (tmp_path / "AGENTS.md").exists()
-
-
-def test_cli_agents_md_vault_option_writes_to_current_directory(
-    tmp_path: Path, monkeypatch
-) -> None:
-    monkeypatch.setenv("CHRONON_CONFIG_HOME", str(tmp_path / "config"))
-    root = tmp_path / "proj"
-    assert runner.invoke(app, ["init", str(root), "--register", "mine"]).exit_code == 0
-
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    monkeypatch.chdir(elsewhere)
-
-    result = runner.invoke(app, ["agent-setup", "--vault", "mine"])
-    assert result.exit_code == 0, result.output
-    assert (elsewhere / "CHRONON.md").is_file()
-    assert not (root / "CHRONON.md").exists()
-    content = (elsewhere / "CHRONON.md").read_text(encoding="utf-8")
-    assert "chronon --vault mine ls ." in content
-    assert "chronon --vault mine read <path>" in content
-
-
-def test_cli_agents_md_accepts_global_vault_option_and_custom_path(
-    tmp_path: Path, monkeypatch
-) -> None:
-    monkeypatch.setenv("CHRONON_CONFIG_HOME", str(tmp_path / "config"))
-    root = tmp_path / "proj"
-    assert runner.invoke(app, ["init", str(root), "--register", "mine"]).exit_code == 0
-
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    destination = tmp_path / "agent-project"
-    destination.mkdir()
-    monkeypatch.chdir(tmp_path)
-
-    result = runner.invoke(app, ["--vault", "mine", "agent-setup", str(destination)])
-    assert result.exit_code == 0, result.output
-    assert (destination / "CHRONON.md").is_file()
-    assert "chronon --vault mine" in (destination / "CHRONON.md").read_text(
-        encoding="utf-8"
-    )
-
-
 # ── linking the guide into client instruction files ──────────────────────
 
 
@@ -400,159 +327,11 @@ def test_write_agent_instructions_can_skip_linking(tmp_path: Path) -> None:
     assert not (destination / "AGENTS.md").exists()
 
 
-def test_cli_agents_md_links_and_reports_each_target(
-    tmp_path: Path, monkeypatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "CLAUDE.md").write_text("# CLAUDE.md\n", encoding="utf-8")
-
-    result = runner.invoke(app, ["agent-setup"])
-
-    assert result.exit_code == 0, result.output
-    assert "Created" in result.output
-    assert "CLAUDE.md -> CHRONON.md" in result.output
-    assert "@CHRONON.md" in (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
-
-    unchanged = runner.invoke(app, ["agent-setup"])
-    assert "Unchanged" in unchanged.output
-
-
-def test_cli_agents_md_explicit_link_targets(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "CLAUDE.md").write_text("# CLAUDE.md\n", encoding="utf-8")
-
-    result = runner.invoke(app, ["agent-setup", "--link", "GEMINI.md"])
-
-    assert result.exit_code == 0, result.output
-    assert (tmp_path / "GEMINI.md").is_file()
-    assert LINK_BEGIN_MARKER not in (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
-
-
-def test_cli_agents_md_no_link(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-
-    result = runner.invoke(app, ["agent-setup", "--no-link"])
-
-    assert result.exit_code == 0, result.output
-    assert (tmp_path / "CHRONON.md").is_file()
-    assert not (tmp_path / "AGENTS.md").exists()
-
-
-def test_cli_agents_md_rejects_link_with_no_link(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-
-    result = runner.invoke(app, ["agent-setup", "--no-link", "--link", "AGENTS.md"])
-
-    assert result.exit_code == 4
-    assert not (tmp_path / "AGENTS.md").exists()
-
-
-# ── --check: report staleness without writing ────────────────────────────
-
-
-def test_check_reports_missing_setup(tmp_path: Path) -> None:
-    result = check_agent_instructions(tmp_path)
-
-    assert result["current"] is False
-    assert result["status"] == "missing"
-    assert [link["status"] for link in result["links"]] == ["missing"]
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_check_reports_a_complete_setup_as_current(tmp_path: Path) -> None:
-    write_agent_instructions(tmp_path, vault=None)
-
-    result = check_agent_instructions(tmp_path)
-
-    assert result["current"] is True
-    assert result["status"] == "current"
-    assert all(link["current"] for link in result["links"])
-
-
-def test_check_detects_a_hand_edited_block(tmp_path: Path) -> None:
-    write_agent_instructions(tmp_path)
-    guide = tmp_path / "CHRONON.md"
-    guide.write_text(
-        guide.read_text(encoding="utf-8").replace("chronon add <path>", "chronon nope"),
-        encoding="utf-8",
-    )
-
-    result = check_agent_instructions(tmp_path)
-
-    assert result["status"] == "stale"
-    assert result["current"] is False
-
-
-def test_check_detects_a_stale_pointer_only(tmp_path: Path) -> None:
-    write_agent_instructions(tmp_path)
-    (tmp_path / "AGENTS.md").write_text("# AGENTS.md\n", encoding="utf-8")
-
-    result = check_agent_instructions(tmp_path)
-
-    assert result["status"] == "current"
-    # The file is still there; only its pointer block was lost.
-    assert result["links"][0]["status"] == "stale"
-    assert result["current"] is False
-
-
-def test_check_writes_nothing(tmp_path: Path) -> None:
-    write_agent_instructions(tmp_path)
-    before = {
-        path.name: path.read_text(encoding="utf-8") for path in tmp_path.iterdir()
-    }
-
-    check_agent_instructions(tmp_path, vault=None)
-
-    after = {path.name: path.read_text(encoding="utf-8") for path in tmp_path.iterdir()}
-    assert after == before
-
-
-def test_check_honors_no_link(tmp_path: Path) -> None:
-    write_agent_instructions(tmp_path, link=False)
-
-    result = check_agent_instructions(tmp_path, link=False)
-
-    assert result["current"] is True
-    assert "links" not in result
-
-
-def test_cli_agents_md_check_exits_nonzero_when_stale(
-    tmp_path: Path, monkeypatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
-
-    missing = runner.invoke(app, ["agent-setup", "--check"])
-    assert missing.exit_code == 1
-    assert "missing" in missing.output
-    assert "out of date" in missing.output
-    assert not (tmp_path / "CHRONON.md").exists()
-
-    assert runner.invoke(app, ["agent-setup"]).exit_code == 0
-
-    current = runner.invoke(app, ["agent-setup", "--check"])
-    assert current.exit_code == 0, current.output
-    assert "current" in current.output
-    assert "out of date" not in current.output
-
-
-def test_cli_agents_md_check_json(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    runner.invoke(app, ["agent-setup"])
-
-    result = runner.invoke(app, ["agent-setup", "--check", "--json"])
-
-    assert result.exit_code == 0, result.output
-    payload = json.loads(result.stdout)
-    assert payload["current"] is True
-    assert payload["checked"] is True
-    assert payload["links"][0]["references"] == "CHRONON.md"
-
-
 # ── text-output guidance (chronon agent-instructions / get_agent_instructions) ──
 
 
 def test_render_section_still_documents_scratch_by_default() -> None:
-    """`agent-setup`'s CHRONON.md keeps its existing default; only the
+    """The generated CHRONON.md keeps its existing default; only the
     text-output command (`get_agent_instructions`) defaults the toggle off."""
     guide = render_section()
 

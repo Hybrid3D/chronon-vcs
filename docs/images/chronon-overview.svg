@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="460" viewBox="0 0 1120 460" role="img" aria-labelledby="title description">
   <title id="title">Accessing a Chronon vault</title>
-  <desc id="description">People use the CLI directly. Agents use MCP when available or the CLI as a fallback. Both routes go through Chronon to a selected vault. Each document has its own immutable revision timeline, independent of Git.</desc>
+  <desc id="description">Humans use the CLI directly. Agents use MCP when available or the CLI as a fallback. Both routes go through Chronon to a selected vault. Each document has its own immutable revision timeline, independent of Git.</desc>
   <defs>
     <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
       <path d="M1 1L7 4L1 7" fill="none" stroke="#555" stroke-width="1.5"/>
@@ -25,9 +25,9 @@
   <rect width="1120" height="460" fill="#fff"/>
   <text x="40" y="38" font-weight="700">Accessing a Chronon vault</text>
 
-  <!-- People issue commands directly; agents choose an available interface. -->
+  <!-- Humans issue commands directly; agents choose an available interface. -->
   <rect x="40" y="90" width="140" height="56" class="box"/>
-  <text x="110" y="125" text-anchor="middle">Person</text>
+  <text x="110" y="125" text-anchor="middle">Human</text>
   <text x="40" y="175" class="note">Manual use</text>
   <path d="M180 118H243" class="route"/>
   <rect x="250" y="90" width="90" height="56" class="box"/>

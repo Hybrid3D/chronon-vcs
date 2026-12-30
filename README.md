@@ -5,13 +5,13 @@ especially Markdown. Every file gets its own linear, immutable history, and
 every commit carries a message explaining *why* it changed. It works alongside
 Git but neither calls nor replaces it.
 
-![People use the CLI directly. Agents use MCP (preferred) or CLI. Both access a selected vault through Chronon, which keeps a separate immutable history for each file.](https://raw.githubusercontent.com/Hybrid3D/chronon-vcs/main/docs/images/chronon-overview.png)
+![Humans use the CLI directly. Agents use MCP (preferred) or CLI. Both access a selected vault through Chronon, which keeps a separate immutable history for each file.](https://raw.githubusercontent.com/Hybrid3D/chronon-vcs/main/docs/images/chronon-overview.png)
 
 - **Vault**: a named collection of managed files, such as `knowledge` or
-  `research`. People and agents refer to it by name from any directory.
-- **People** use the `chronon` CLI.
-- **Agents** follow a generated `CHRONON.md` and use the `chronon-mcp` server
-  (recommended) or the CLI. They never edit vault files directly.
+  `research`. Humans and agents refer to it by name from any directory.
+- **Humans** use the `chronon` CLI.
+- **Agents** use the `chronon-mcp` server (recommended) or the CLI, following
+  Chronon's usage guide. They never edit vault files directly.
 
 > **Status: alpha.** Manual commit mode only. Chronon history is local and not
 > pushed with Git, so see [Data and backups](#data-and-backups).
@@ -52,10 +52,9 @@ Editing, diffs, and recovery are covered in the [CLI guide](https://github.com/H
 
 ### Let an agent use it
 
-In the workspace where you run your agent (it does not need to be the vault):
+Register the MCP server with your agent:
 
 ```bash
-chronon agent-setup --vault knowledge
 claude mcp add --transport stdio chronon -- "$(command -v chronon-mcp)"
 # Codex: codex mcp add chronon -- "$(command -v chronon-mcp)"
 ```
@@ -67,12 +66,8 @@ Save these meeting notes in the knowledge vault as meeting-notes.md:
 The pilot launches in October. Mina owns testing; Jae owns documentation.
 ```
 
-Skip the MCP step and the agent falls back to the CLI. Re-run `agent-setup`
-after upgrading Chronon to refresh the guidance.
-
-No filesystem, or an agent that will not read `CHRONON.md` on its own? Print
-the same guidance as text and paste it into the agent's instructions or system
-prompt yourself:
+An agent without MCP can use the CLI instead. Print the usage guide as text
+and paste it into the agent's instructions or system prompt:
 
 ```bash
 chronon agent-instructions --vault knowledge
@@ -101,7 +96,7 @@ for `--allow-scratch` and the MCP equivalent, `get_agent_instructions`.
 - [CLI guide](https://github.com/Hybrid3D/chronon-vcs/blob/main/docs/cli.md): editing
   workflow, file states, revisions, vault registry, command reference
 - [Agents and MCP](https://github.com/Hybrid3D/chronon-vcs/blob/main/docs/agents.md):
-  `agent-setup`, permissions, MCP configuration, and expected agent behavior
+  agent guidance, MCP configuration, and expected agent behavior
 - [Installation](https://github.com/Hybrid3D/chronon-vcs/blob/main/docs/installation.md)
 - [Contributing](https://github.com/Hybrid3D/chronon-vcs/blob/main/CONTRIBUTING.md):
   development setup and tests
